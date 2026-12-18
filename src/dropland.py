@@ -1,0 +1,1148 @@
+#!/usr/bin/python3
+"""dropLand — a GNOME file shelf and optional AirDrop frontend."""
+
+import os
+import re
+import signal
+import subprocess as sp
+import sys
+import threading
+import time
+import uuid as uid
+from pathlib import Path
+
+import gi
+
+from airdrop import (
+    DEVICE_NAME,
+    OWLY,
+    SAVE_DIR,
+    bluetooth_ready,
+    browse,
+    clean_label,
+    listen,
+    radio_ready,
+)
+from wifi import WifiSession, network_plan
+
+# GTK 3 popup placement uses the X11 backend, including XWayland.
+os.environ["GDK_BACKEND"] = "x11"
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+
+css = Path(__file__).resolve().with_name("style.css").read_bytes()
+COPY = Gdk.DragAction.COPY
+URI = Gtk.TargetEntry.new("text/uri-list", 0, 1)
+
+
+def button(label, fn):
+    b = Gtk.Button(label=label)
+    b.connect("clicked", lambda *_: fn())
+    return b
+
+
+def shape(width, height, loaded=False, visible=False, accent="#69e4ad"):
+    t = min(13, height * 0.33)
+    b = min(24, height * 0.67)
+    w = width
+    h = height
+    path = f"M0 0 H{w} Q{w - t} 0 {w - t} {t} V{h - b} Q{w - t} {h} {w - t - b} {h} H{t + b} Q{t} {h} {t} {h - b} V{t} Q{t} 0 0 0Z"
+    dot = (
+        f'<rect x="{w / 2 - 12}" y="2" width="24" height="3" rx="1.5" fill="#8dcaff"/>'
+        if loaded
+        else ""
+    )
+    if visible:
+        dot = f'<rect x="{w / 2 - 18}" y="2" width="36" height="3" rx="1.5" fill="{accent}"/>'
+    # Match the Shell panel at the join, then fade to the collapsed handle's dark tone.
+    gradient = (
+        '<defs><linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#181818" stop-opacity=".45"/>'
+        '<stop offset=".08" stop-color="#181818" stop-opacity=".45"/>'
+        '<stop offset=".92" stop-color="#111111" stop-opacity=".588"/>'
+        '<stop offset="1" stop-color="#111111" stop-opacity=".588"/>'
+        "</linearGradient></defs>"
+    )
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">{gradient}<path d="{path}" fill="url(#glass)"/>{dot}</svg>'
+    loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+    loader.write(svg.encode())
+    loader.close()
+    return loader.get_pixbuf()
+
+
+# One slot is a 115 px tile plus its 8 px gap. Two fit the compact shelf.
+ZONE_GAP = 5
+SLOT = 123
+COMPACT = 412
+MAX_ITEMS = 7
+
+
+class Shelf:
+    def __init__(self):
+        self.shot_request = None
+        self.files = []
+        self.job = None
+        self.timer = 0
+        self.open = False
+        self.dragging = False
+        self.waiting = False
+        self.menu = False
+        self.menu_id = 0
+        self.width_tick = 0
+        self.goal_width = None
+        self.reveal_last = False
+        self.marked = None
+        self.edge_timer = 0
+        self.edge = 0
+        self.drag_x = 0
+        w = self.w = Gtk.Window(type=Gtk.WindowType.POPUP)
+        w.set_title("文件中转站")
+        w.set_accept_focus(False)
+        w.set_visual(w.get_screen().get_rgba_visual() or w.get_screen().get_system_visual())
+        p = Gtk.CssProvider()
+        p.load_from_data(css)
+        Gtk.StyleContext.add_provider_for_screen(w.get_screen(), p, 800)
+        self.bind_accent()
+        root = Gtk.Overlay()
+        w.add(root)
+        root.add(Gtk.Box())
+        self.surface = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+        self.surface.set_name("surface")
+        root.add_overlay(self.surface)
+        self.hover = 0
+        self.block_until = 0
+        self.progress = 0.0
+        self.tick = 0
+        self.animate = Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        h = self.h = Gtk.EventBox()
+        h.set_name("handle")
+        h.set_size_request(160, 7)
+        self.tab = Gtk.Image()
+        h.add(self.tab)
+        h.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        h.connect("enter-notify-event", self.enter_tip)
+        h.connect("leave-notify-event", self.leave_tip)
+        h.connect("button-press-event", lambda *_: self.expand())
+        tip = self.tip = Gtk.Window(type=Gtk.WindowType.POPUP)
+        tip.set_title("中转站入口")
+        tip.set_visual(w.get_visual())
+        tip.set_accept_focus(False)
+        tip.add(h)
+        tip.drag_dest_set(Gtk.DestDefaults.MOTION, [URI], COPY)
+        tip.connect("drag-motion", self.trigger)
+        tip.connect("drag-leave", self.leave)
+        body = self.body = Gtk.Box(orientation=1, spacing=ZONE_GAP)
+        body.set_name("body")
+        root.add_overlay(body)
+        bar = self.bar = Gtk.Box(spacing=6)
+        body.add(bar)
+        note = self.note = Gtk.Label(xalign=0)
+        note.set_name("note")
+        note.set_max_width_chars(28)
+        note.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        bar.pack_start(note, True, True, 5)
+        self.clear_btn = button("清空", self.clear)
+        self.clear_btn.set_name("small")
+        bar.add(self.clear_btn)
+        close = Gtk.Button()
+        close.connect("clicked", lambda *_: self.hide())
+        close.set_name("small")
+        close.set_tooltip_text("收起")
+
+        def glyph(path, size=32):
+            svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 32 32" fill="none" stroke="#f6f6f7" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{path}</svg>'
+            loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+            loader.write(svg.encode())
+            loader.close()
+            return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
+
+        close.add(glyph('<path stroke-width="3" d="M7 20L16 11L25 20"/>', 16))
+        bar.add(close)
+        zones = Gtk.Box(spacing=ZONE_GAP)
+        body.add(zones)
+
+        def tile(name, icon, title, fn, width):
+            b = Gtk.Button()
+            b.set_name(name)
+            b.connect("clicked", lambda *_: fn())
+            box = Gtk.Box(orientation=1, spacing=7, valign=Gtk.Align.CENTER)
+            box.add(glyph(icon))
+            box.add(Gtk.Label(label=title))
+            b.add(box)
+            b.set_size_request(width, 96)
+            return b
+
+        waves = (
+            '<path d="M8.54 24.8A12.5 12.5 0 1 1 23.46 24.8 M10.98 21.51A8.4 8.4 0 1 1 21.02 21.51 M13.43 18.22A4.3 4.3 0 1 1 18.57 18.22"/>'
+            '<path fill="#f6f6f7" stroke-width="1.3" d="M15.35 21.4Q16 20.4 16.65 21.4L22.05 28Q22.6 29 21.4 29H10.6Q9.4 29 9.95 28Z"/>'
+        )
+        inbox = (
+            '<path d="M16 3.5V16M11 11L16 16L21 11"/>'
+            '<path d="M9 8H8Q6.8 8 6.4 9.4L3 19V24Q3 27 6 27H26Q29 27 29 24V19L25.6 9.4Q25.2 8 24 8H23 M3 19H10Q11 19 11.5 20.4Q12 22.4 14 22.4H18Q20 22.4 20.5 20.4Q21 19 22 19H29"/>'
+        )
+        share = tile("share", waves, "隔空投送", self.share, 96)
+        zones.add(share)
+        self.stack = Gtk.Stack()
+        self.stack.set_homogeneous(False)
+        zones.pack_start(self.stack, True, True, 0)
+        self.tray = tile("zone", inbox, "文件托盘", self.hint, 256)
+        self.stack.add_named(self.tray, "empty")
+        self.rows = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER, margin_start=12, margin_end=13)
+        sc = self.sc = Gtk.ScrolledWindow()
+        sc.set_name("tray")
+        sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        sc.add(self.rows)
+        sc.get_hadjustment().connect("changed", self.scroll_new)
+        sc.set_size_request(256, 96)
+        self.stack.add_named(sc, "files")
+        self.zones = [self.stack, share]
+        self.extra = Gtk.Box(orientation=1, spacing=6)
+        self.extra.set_name("extra")
+        body.add(self.extra)
+        w.drag_dest_set(Gtk.DestDefaults(0), [URI], COPY)
+        w.drag_dest_set_track_motion(True)
+        w.connect("drag-drop", self.request_drop)
+        w.connect("drag-motion", self.motion)
+        w.connect("drag-leave", self.leave)
+        w.connect("drag-data-received", self.drop)
+        w.add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK)
+        w.connect("leave-notify-event", lambda *_: self.later())
+        w.connect("enter-notify-event", lambda *_: self.cancel_timer())
+        w.get_screen().connect("monitors-changed", lambda *_: self.place())
+        root.show_all()
+        self.refresh()
+        self.hide()
+
+    def bind_accent(self):
+        self.palette = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(self.w.get_screen(), self.palette, 805)
+        self.accent = None
+        self.portal = None
+        try:
+            self.portal = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION,
+                Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
+                None,
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                None,
+            )
+            self.portal.connect("g-signal", self.appearance_changed)
+            key = GLib.Variant("(ss)", ("org.freedesktop.appearance", "accent-color"))
+            rgb = self.portal.call_sync(
+                "ReadOne", key, Gio.DBusCallFlags.NONE, 1200, None
+            ).unpack()[0]
+            self.apply_accent(rgb)
+        except GLib.Error:
+            self.apply_accent(None)
+
+    def appearance_changed(self, proxy, sender, signal, data):
+        if signal != "SettingChanged":
+            return
+        group, key, value = data.unpack()
+        if group == "org.freedesktop.appearance" and key == "accent-color":
+            self.apply_accent(value)
+
+    def apply_accent(self, rgb):
+        if rgb and len(rgb) == 3 and all(0 <= v <= 1 for v in rgb):
+            self.accent = "#{:02x}{:02x}{:02x}".format(*tuple(round(v * 255) for v in rgb))
+        else:
+            _, color = self.w.get_style_context().lookup_color("theme_selected_bg_color")
+            self.accent = "#{:02x}{:02x}{:02x}".format(
+                *tuple(round(v * 255) for v in (color.red, color.green, color.blue))
+            )
+        self.palette.load_from_data(("#receive:checked {background:" + self.accent + ";}").encode())
+        if self.waiting:
+            self.tab.set_from_pixbuf(shape(160, 7, bool(self.files), True, self.accent))
+
+    def enter_tip(self, *_):
+        self.leave_tip()
+        if GLib.get_monotonic_time() > self.block_until:
+
+            def show():
+                self.hover = 0
+                self.expand()
+                return False
+
+            self.hover = GLib.timeout_add(240, show)
+
+    def leave_tip(self, *_):
+        if self.hover:
+            GLib.source_remove(self.hover)
+            self.hover = 0
+
+    def place(self):
+        if self.menu:
+            self.send_all.set_sensitive(bool(self.files) and not self.job)
+            self.send_all.set_label("发送托盘" + (f" · {len(self.files)} 项" if self.files else ""))
+        self.extra.set_visible(bool(self.extra.get_children()))
+        self.clear_btn.set_sensitive(bool(self.files) and not self.dragging)
+        m = (
+            Gdk.Display.get_default().get_primary_monitor()
+            or Gdk.Display.get_default().get_monitor(0)
+        )
+        a = m.get_workarea()
+        slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
+        width = max(self.body.get_preferred_width()[1], COMPACT + (slots - 2) * SLOT)
+        self.tip.move(a.x + (a.width - 160) // 2, a.y)
+        if self.width_tick:
+            self.w.remove_tick_callback(self.width_tick)
+            self.width_tick = 0
+        start = self.size[0] if self.goal_width else width
+        self.goal_width = width
+
+        def resize(px):
+            height = self.body.get_preferred_height_for_width(px)[1]
+            self.size = px, height
+            self.w.set_size_request(px, height)
+            self.w.resize(px, height)
+            self.w.move(a.x + (a.width - px) // 2, a.y)
+            self.frame()
+
+        if not self.open or not self.animate or start == width or self.dragging:
+            resize(width)
+        else:
+            begin = GLib.get_monotonic_time()
+            duration = min(290000, 160000 + abs(width - start) * 220)
+
+            def step(*_):
+                t = min(1, (GLib.get_monotonic_time() - begin) / duration)
+                resize(round(start + (width - start) * t * t * (3 - 2 * t)))
+                if t < 1:
+                    return True
+                self.width_tick = 0
+                return False
+
+            self.width_tick = self.w.add_tick_callback(step)
+
+    def frame(self):
+        width, height = self.size
+        p = self.progress
+        side = round((width - 160) * 0.5 * (1 - p) ** 4)
+        height = max(7, height - round((height - 7) * (1 - p) ** 3))
+        self.surface.set_from_pixbuf(shape(width - 2 * side, height))
+        t = max(0, min(1, (p - 0.36) / 0.64))
+        self.body.set_opacity(t * t * (3 - 2 * t))
+
+    def transition(self):
+        if self.tick:
+            self.w.remove_tick_callback(self.tick)
+            self.tick = 0
+        start = self.progress
+        end = float(self.open)
+        duration = (210000 if self.open else 160000) * abs(end - start) if self.animate else 0
+        begin = GLib.get_monotonic_time()
+
+        def step(*_):
+            t = min(1, (GLib.get_monotonic_time() - begin) / duration) if duration else 1
+            self.progress = start + (end - start) * t
+            self.frame()
+            if t < 1:
+                return True
+            self.tick = 0
+            if not self.open:
+                self.tip.show_all()
+                self.w.hide()
+            return False
+
+        if step():
+            self.tick = self.w.add_tick_callback(step)
+
+    def trigger(self, w, c, x, y, t):
+        self.expand()
+        Gdk.drag_status(c, Gdk.DragAction(0), t)
+        return True
+
+    def expand(self):
+        self.cancel_timer()
+        if not self.open:
+            self.open = True
+            self.place()
+            self.w.show()
+            self.tip.hide()
+            self.transition()
+            self.later(4500)
+
+    def hide(self):
+        self.block_until = GLib.get_monotonic_time() + 420000
+        self.cancel_timer()
+        self.open = False
+        self.place()
+        self.transition()
+
+    def cancel_timer(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+
+    def later(self, ms=700):
+        self.cancel_timer()
+
+        def check():
+            self.timer = 0
+            _, x, y = Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
+            a, b = self.w.get_position()
+            w, h = self.w.get_size()
+            if (
+                not self.dragging
+                and (not self.job or self.waiting)
+                and not (a <= x < a + w and b <= y < b + h)
+            ):
+                self.hide()
+            return False
+
+        self.timer = GLib.timeout_add(ms, check)
+
+    def target(self, x, y):
+        for i, b in enumerate(self.zones):
+            u, v = self.w.translate_coordinates(b, x, y) or (-1, -1)
+            if 0 <= u < b.get_allocated_width() and 0 <= v < b.get_allocated_height():
+                return i
+        return None
+
+    def hot(self, n):
+        for i, b in enumerate(self.zones):
+            s = (self.stack.get_visible_child() if b == self.stack else b).get_style_context()
+            (s.add_class if n == i else s.remove_class)("hot")
+
+    def scroll_new(self, adj):
+        if self.reveal_last and adj.get_upper() >= SLOT * len(self.files) + 17:
+            self.reveal_last = False
+            adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
+
+    def slot_at(self, x):
+        local = self.w.translate_coordinates(self.rows, x, 0)
+        if not local:
+            return None
+        return max(0, min(len(self.files) - 1, local[0] // SLOT))
+
+    def mark(self, index=None):
+        if self.marked:
+            style = self.marked.get_style_context()
+            style.remove_class("before")
+            style.remove_class("after")
+            self.marked = None
+        if index is None or not self.dragging:
+            return
+        old = self.files.index(self.dragging)
+        if index == old:
+            return
+        self.marked = self.rows.get_children()[index].get_child()
+        self.marked.get_style_context().add_class("before" if index < old else "after")
+
+    def edge_scroll(self, direction):
+        self.edge = direction
+        if not direction:
+            if self.edge_timer:
+                GLib.source_remove(self.edge_timer)
+                self.edge_timer = 0
+        elif not self.edge_timer:
+
+            def scroll():
+                adj = self.sc.get_hadjustment()
+                adj.set_value(adj.get_value() + self.edge * 10)
+                self.mark(self.slot_at(self.drag_x))
+                return True
+
+            self.edge_timer = GLib.timeout_add(30, scroll)
+
+    def motion(self, w, c, x, y, t):
+        if not w.drag_dest_find_target(c, None):
+            return False
+        self.expand()
+        n = self.target(x, y)
+        if n == 1 and self.job:
+            n = None
+        self.hot(None if self.dragging and n == 0 else n)
+        if self.dragging and n == 0:
+            self.drag_x = x
+            u, _ = self.w.translate_coordinates(self.stack, x, y)
+            self.mark(self.slot_at(x))
+            self.edge_scroll(
+                -1 if u < 24 else 1 if u > self.stack.get_allocated_width() - 24 else 0
+            )
+        else:
+            self.mark()
+            self.edge_scroll(0)
+        Gdk.drag_status(c, COPY if n != None else Gdk.DragAction(0), t)
+        return True
+
+    def leave(self, *_):
+        self.hot(None)
+        self.mark()
+        self.edge_scroll(0)
+        self.later()
+
+    def request_drop(self, w, c, x, y, t):
+        fmt = w.drag_dest_find_target(c, None)
+        if not fmt or self.target(x, y) == None:
+            return False
+        w.drag_get_data(c, fmt, t)
+        return True
+
+    def drop(self, w, c, x, y, data, info, t):
+        n = self.target(x, y)
+        paths = [Gio.File.new_for_uri(u).get_path() for u in (data.get_uris() or [])]
+        ok = False
+        try:
+            if not paths or not all(p and os.path.exists(p) for p in paths):
+                self.note.set_text("请拖入仍然存在的本地文件")
+            elif n == 0:
+                if self.dragging:
+                    # Keep the actual GTK drag source alive through drag-end.
+                    if paths != [self.dragging]:
+                        return
+                    old = self.files.index(self.dragging)
+                    new = self.slot_at(x)
+                    if new is not None and old != new:
+                        self.files.insert(new, self.files.pop(old))
+                        self.rows.reorder_child(self.rows.get_children()[old], new)
+                else:
+                    updated = list(dict.fromkeys(self.files + paths))
+                    if updated != self.files:
+                        self.files = updated
+                        self.refresh(reveal=True)
+                ok = True
+            elif n == 1 and not self.job:
+                ok = all(os.path.isfile(p) for p in paths)
+                self.start(paths)
+        finally:
+            Gtk.drag_finish(c, ok, False, t)
+            self.leave()
+
+    def add_screenshot(self, path):
+        if self.dragging:
+            return True
+        if os.path.isfile(path) and path not in self.files:
+            self.files.append(path)
+            self.refresh(reveal=True)
+        return False
+
+    def screenshot(self):
+        if self.shot_request or self.dragging:
+            return
+        if self.open:
+            self.hide()
+        self.shot_request = True
+        GLib.timeout_add(200 if self.tick else 40, self.request_screenshot)
+
+    def request_screenshot(self):
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        service = "org.freedesktop.portal.Desktop"
+        token = "shelf_" + uid.uuid4().hex
+        owner = bus.get_unique_name()[1:].replace(".", "_")
+        self.shot_request = "/org/freedesktop/portal/desktop/request/" + owner + "/" + token
+
+        def complete(error=None):
+            bus.signal_unsubscribe(subscription)
+            self.shot_request = None
+            if error:
+                print(error, file=sys.stderr)
+                sp.Popen(["/usr/bin/notify-send", "文件中转站", "无法获取截图，请重试"])
+
+        def response(conn, sender, path, iface, name, params):
+            if path != self.shot_request:
+                return
+            code, result = params.unpack()
+            if code:
+                complete(None if code == 1 else "Screenshot portal failed")
+                return
+            uri = result.get("uri", "")
+            file = Gio.File.new_for_uri(uri).get_path() if uri else None
+            if not file or not os.path.isfile(file):
+                complete("Screenshot file unavailable")
+                return
+            complete()
+            if self.add_screenshot(file):
+                GLib.timeout_add(150, self.add_screenshot, file)
+
+        def requested(conn, result):
+            try:
+                handle = conn.call_finish(result).unpack()[0]
+                if self.shot_request:
+                    self.shot_request = handle
+            except GLib.Error as err:
+                complete(err)
+
+        subscription = bus.signal_subscribe(
+            service,
+            "org.freedesktop.portal.Request",
+            "Response",
+            None,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            response,
+        )
+        options = {"interactive": GLib.Variant("b", True), "handle_token": GLib.Variant("s", token)}
+        bus.call(
+            service,
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Screenshot",
+            "Screenshot",
+            GLib.Variant("(sa{sv})", ("", options)),
+            GLib.VariantType.new("(o)"),
+            Gio.DBusCallFlags.NONE,
+            30000,
+            None,
+            requested,
+        )
+        return False
+
+    def hint(self):
+        if not self.job and not self.menu:
+            self.status("拖入暂存，拖出复制到目标位置")
+            self.place()
+
+    def clear(self):
+        if self.dragging:
+            return
+        self.files = []
+        self.refresh()
+
+    def remove(self, p):
+        if self.dragging or p not in self.files:
+            return
+        self.files.remove(p)
+        self.refresh()
+
+    def refresh(self, reveal=False):
+        self.reveal_last = reveal
+        for child in self.rows.get_children():
+            child.destroy()
+        for p in self.files:
+            row = Gtk.Overlay()
+            self.rows.add(row)
+            b = Gtk.Button()
+            b.set_name("file")
+            b.set_tooltip_text(p)
+            b.set_size_request(115, 88)
+            b.connect(
+                "clicked", lambda _, p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None)
+            )
+            content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER)
+            b.add(content)
+            icon = (
+                Gio.content_type_get_icon(Gio.content_type_guess(p, None)[0])
+                if not os.path.isdir(p)
+                else Gio.ThemedIcon.new("folder")
+            )
+            image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DND)
+            image.set_pixel_size(44)
+            content.add(image)
+            title = Path(p).name.replace("\n", " ").replace("\r", " ")
+            name = Gtk.Label(label=title, justify=Gtk.Justification.CENTER, yalign=0)
+            name.set_name("filename")
+            name.set_line_wrap(True)
+            name.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            name.set_lines(2)
+            name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            name.set_max_width_chars(1)
+            name.set_size_request(105, 36)
+            content.add(name)
+            b.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [URI], COPY)
+            b.connect("drag-data-get", lambda b, c, d, i, t, p=p: d.set_uris([Path(p).as_uri()]))
+            b.connect("drag-begin", lambda widget, ctx, p=p: self.begin(widget, p))
+            b.connect("drag-end", self.end)
+            row.add(b)
+            remove = Gtk.Button(
+                halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=3, margin_end=3
+            )
+            remove.set_name("remove")
+            remove.set_tooltip_text("从托盘移除")
+            remove.set_opacity(0)
+            remove.get_accessible().set_name("从托盘移除 " + title)
+            cross = Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+            cross.set_pixel_size(11)
+            remove.add(cross)
+            row.add_overlay(remove)
+            remove.connect("clicked", lambda _, p=p: self.remove(p))
+
+            def hover(widget, event, action=remove, base=b):
+                if event.detail == Gdk.NotifyType.INFERIOR:
+                    return False
+                over = event.type == Gdk.EventType.ENTER_NOTIFY and not self.dragging
+                action.set_opacity(1 if over else 0)
+                style = base.get_style_context()
+                (style.add_class if over else style.remove_class)("over")
+                return False
+
+            for widget in (b, remove):
+                widget.connect("enter-notify-event", hover)
+                widget.connect("leave-notify-event", hover)
+        self.rows.show_all()
+        self.stack.set_visible_child_name("files" if self.files else "empty")
+        self.tab.set_from_pixbuf(shape(160, 7, bool(self.files), self.waiting, self.accent))
+        if not self.job and not self.extra.get_children():
+            self.tray_status()
+        self.place()
+        if reveal:
+            self.scroll_new(self.sc.get_hadjustment())
+
+    def begin(self, widget, path):
+        if self.width_tick:
+            self.w.remove_tick_callback(self.width_tick)
+            self.width_tick = 0
+        self.dragging = path
+        self.cancel_timer()
+        self.reveal_last = False
+        self.clear_btn.set_sensitive(False)
+        widget.get_style_context().add_class("origin")
+        widget.get_parent().get_children()[1].set_opacity(0)
+        if not self.job and not self.extra.get_children():
+            self.note.set_text("拖动排序，拖到左侧投送，拖出复制")
+
+    def end(self, widget, *_):
+        self.leave()
+        self.dragging = False
+        widget.get_style_context().remove_class("origin")
+        self.clear_btn.set_sensitive(bool(self.files) and not self.dragging)
+        if not self.job and not self.extra.get_children():
+            self.note.set_text(f"已暂存 {len(self.files)} 项 · 拖出即可复制")
+        self.place()
+
+    def status(self, title):
+        self.note.set_text(title)
+        self.note.set_tooltip_text(title)
+
+    def tray_status(self):
+        self.status(
+            f"已暂存 {len(self.files)} 项 · 拖出即可复制" if self.files else "拖入文件以暂存或投送"
+        )
+
+    def reset_extra(self):
+        self.menu = False
+        self.menu_id += 1
+        for c in self.extra.get_children():
+            c.destroy()
+
+    def controls(self, *actions):
+        row = Gtk.Box(spacing=6, homogeneous=True)
+        for title, fn in actions:
+            btn = button(title, fn)
+            btn.set_name("action")
+            btn.get_child().set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            btn.get_child().set_max_width_chars(14)
+            row.add(btn)
+        self.extra.add(row)
+        return row.get_children()
+
+    def caption(self, text, details=None):
+        label = Gtk.Label(label=text, xalign=0)
+        label.set_name("guide")
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.set_max_width_chars(30)
+        label.set_tooltip_text(details or text)
+        self.extra.add(label)
+        return label
+
+    def render(self):
+        self.extra.show_all()
+        self.place()
+
+    def dismiss(self):
+        self.reset_extra()
+        self.tray_status()
+        self.place()
+
+    def receiver_row(self, active=False):
+        self.menu = True
+        row = Gtk.Box(spacing=10)
+        self.extra.add(row)
+        label = Gtk.Label(label="接收 10 分钟", xalign=0)
+        label.set_name("receiveTitle")
+        row.pack_start(label, False, False, 6)
+        sw = self.receive_btn = Gtk.Switch(valign=Gtk.Align.CENTER)
+        sw.set_name("receive")
+        sw.get_accessible().set_name("隔空投送接收")
+        sw.set_active(active)
+        sw.set_sensitive(active)
+        sw.set_tooltip_text("关闭接收" if active else "正在检查 Wi-Fi 与蓝牙")
+        sw.connect("state-set", self.toggle_receive)
+        row.add(sw)
+        self.send_all = button("发送托盘", lambda: self.start(self.files))
+        self.send_all.set_name("action")
+        self.send_all.set_size_request(116, -1)
+        row.pack_end(self.send_all, False, False, 0)
+        self.render()
+
+    def toggle_receive(self, sw, on):
+        if sw != self.receive_btn or not self.menu or not sw.get_sensitive():
+            return True
+        # GtkSwitch.active controls the thumb. Keep state (the track) off until ready.
+        if on and not self.job:
+            if self.plan == "check":
+                GLib.idle_add(self.open_receiver)
+            else:
+                self.start(None, self.plan)
+        elif not on and self.job and not self.job.is_set():
+            self.job.set()
+            self.status("正在关闭接收…" if self.waiting else "正在取消开启…")
+            self.waiting = False
+            self.tab.set_from_pixbuf(shape(160, 7, bool(self.files)))
+            sw.set_sensitive(False)
+            sw.set_state(False)
+        return True
+
+    def available(self):
+        if os.access(OWLY, os.X_OK):
+            return True
+        self.status("隔空投送需要安装 Owly 0.5.0")
+        return False
+
+    def share(self):
+        if not self.available():
+            return
+        if self.job:
+            return
+        if self.menu:
+            self.dismiss()
+            return
+        self.open_receiver()
+
+    def open_receiver(self, message=None):
+        self.reset_extra()
+        token = self.menu_id
+        self.status(message or "隔空投送 · 接收已关闭")
+        self.plan = None
+        self.receiver_row()
+
+        def inspect():
+            try:
+                bt = bluetooth_ready()
+                plan = network_plan()
+                GLib.idle_add(self.ready_menu, token, plan, bt, None)
+            except (RuntimeError, sp.SubprocessError, OSError) as e:
+                GLib.idle_add(
+                    self.ready_menu,
+                    token,
+                    None,
+                    None,
+                    str(e) if isinstance(e, RuntimeError) else "无法读取 Wi-Fi 状态",
+                )
+
+        threading.Thread(target=inspect, daemon=True).start()
+
+    def ready_menu(self, token, plan, bt, error):
+        if self.menu_id != token:
+            return
+        self.plan = plan
+        if error or bt is False:
+            msg = error or "请开启蓝牙后重试"
+            self.plan = "check"
+            self.status(msg)
+        elif plan:
+            msg = (
+                f"开启后附近所有人可见，接收一批后关闭。临时切至信道 {plan[2]}，本机可能短暂断网。"
+            )
+        else:
+            msg = "开启后附近所有人可见，接收一批后关闭"
+        self.receive_btn.set_tooltip_text(msg)
+        self.receive_btn.set_sensitive(True)
+
+    def start(self, paths, switch=None):
+        if not self.available():
+            return
+        if self.job:
+            return
+        if paths is not None:
+            paths = list(dict.fromkeys(paths))
+            if not paths or not all(os.path.isfile(p) for p in paths):
+                self.status("请选择本地文件，文件夹请先压缩")
+                return
+        if paths is not None:
+            self.reset_extra()
+        self.folder_error = False
+        job = self.job = threading.Event()
+        self.status("正在准备接收…" if paths is None else f"准备投送 {len(paths)} 个文件")
+        if paths is None:
+            self.receive_btn.set_tooltip_text("点击取消开启")
+            self.send_all.set_sensitive(False)
+        else:
+            self.controls(("取消", job.set))
+            self.render()
+        threading.Thread(target=self.run, args=(job, paths, switch), daemon=True).start()
+
+    def choose(self, job, peers, choice):
+        if job != self.job or job.is_set():
+            return
+        self.reset_extra()
+        self.status("选择接收设备 · 45 秒内有效")
+
+        def send(ident):
+            if choice or job.is_set():
+                return
+            choice.append(ident)
+            self.reset_extra()
+            self.controls(("取消发送", job.set))
+            self.render()
+
+        # The CLI lists a service ID, display name and address, without model or photo.
+        avatar = GdkPixbuf.PixbufLoader.new_with_type("svg")
+        avatar.write(
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52"><circle cx="26" cy="26" r="26" fill="white"/><g fill="#bec2c9"><circle cx="26" cy="19" r="8.3"/><path d="M10.5 41C11 25.5 41 25.5 41.5 41A21.6 21.6 0 0 1 10.5 41"/></g></svg>'
+        )
+        avatar.close()
+        strip = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        scroll.set_size_request(-1, 96)
+        scroll.add(strip)
+        self.extra.add(scroll)
+        for ident, name, addr in peers:
+            title = clean_label(name).strip() or "未命名设备"
+            b = Gtk.Button()
+            b.set_name("peer")
+            b.set_size_request(108, 86)
+            b.set_tooltip_text(title + " · " + addr)
+            b.get_accessible().set_name(title)
+            box = Gtk.Box(orientation=1, spacing=6, valign=Gtk.Align.CENTER)
+            box.add(Gtk.Image.new_from_pixbuf(avatar.get_pixbuf()))
+            label = Gtk.Label(label=title, justify=Gtk.Justification.CENTER)
+            label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            label.set_max_width_chars(1)
+            box.add(label)
+            b.add(box)
+            b.connect("clicked", lambda _, ident=ident: send(ident))
+            strip.add(b)
+        self.controls(("取消", job.set))
+        self.render()
+
+    def update(self, job, event, *args):
+        if job != self.job or (job.is_set() and event != "restore"):
+            return
+        if event == "received":
+            self.status("文件已接收")
+            try:
+                folder = args[0]
+                if not folder.is_dir():
+                    raise OSError()
+                Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
+                self.hide()
+            except (GLib.Error, OSError):
+                self.folder_error = True
+            return
+        if event == "status":
+            self.status(args[0])
+            return
+        if event == "clock":
+            left = args[0]
+            self.status(f"接收已开启 · {left // 60:02d}:{left % 60:02d}")
+            return
+        if event == "ready" and self.menu:
+            self.waiting = True
+            self.receive_btn.set_state(True)
+            self.receive_btn.set_tooltip_text("关闭接收")
+            self.tab.set_from_pixbuf(shape(160, 7, bool(self.files), True, self.accent))
+            self.later(2500)
+            return
+        self.reset_extra()
+        self.waiting = event == "ready"
+        self.tab.set_from_pixbuf(
+            shape(160, 7, bool(self.files), event in ("ready", "offer", "incoming"), self.accent)
+        )
+        if event == "ready":
+            self.receiver_row(True)
+            self.later(2500)
+        elif event == "offer":
+            (sender, names), reply, expiry = args
+            self.expand()
+            self.status(sender + " 请求投送")
+            self.caption(f"{len(names)} 个文件 · " + names[0], "\n".join(names[:20]))
+            self.caption("仅接收你认识的设备发来的文件")
+
+            def respond(allow):
+                if not reply and time.monotonic() < expiry:
+                    reply.append(allow)
+                    yes.set_sensitive(False)
+                    no.set_sensitive(False)
+
+            no, yes = self.controls(
+                ("拒绝", lambda: respond(False)), ("接收", lambda: respond(True))
+            )
+            yes.set_name("primary")
+            yes.set_sensitive(False)
+
+            def countdown():
+                if self.job != job or reply or not yes.get_parent():
+                    return False
+                left = expiry - time.monotonic()
+                yes.set_sensitive(0 < left < 13)
+                yes.set_label(f"接收 · {max(0, int(left + 0.99))} 秒")
+                return left > 0
+
+            countdown()
+            GLib.timeout_add(200, countdown)
+        elif event == "incoming":
+            self.status("正在接收文件…")
+            self.controls(("取消传输", job.set))
+        elif event == "restore":
+            self.status("正在恢复原 Wi-Fi…")
+            self.receiver_row()
+        self.render()
+
+    def finish(self, msg, paths, plan=None):
+        self.job = None
+        self.waiting = False
+        self.reset_extra()
+        self.status(msg)
+        self.tab.set_from_pixbuf(shape(160, 7, bool(self.files)))
+        if plan and paths is not None:
+            self.caption("仅切换本机 · 可能短暂断网，结束后自动恢复")
+            self.controls(
+                (f"切至 {plan[2]} 并继续", lambda: self.start(paths, plan)), ("取消", self.dismiss)
+            )
+        elif paths is None:
+            failed = getattr(self, "folder_error", False)
+            if failed:
+                msg = "文件已接收，无法打开文件夹"
+            self.open_receiver(msg)
+            if failed or "恢复状态" in msg:
+                self.expand()
+        elif paths:
+            self.caption(Path(paths[0]).name + f" · 共 {len(paths)} 个文件")
+            self.controls(("重试", lambda: self.start(paths)), ("取消", self.dismiss))
+        self.render()
+        self.later(6000)
+
+    def run(self, job, paths, switch):
+        wifi = WifiSession()
+        pending = None
+
+        def notify(event, *args):
+            GLib.idle_add(self.update, job, event, *args)
+
+        radio = None
+        choice = []
+        msg = "未能启动隔空投送"
+        retry = paths
+
+        def command(*args, timeout=15):
+            if job.is_set():
+                raise RuntimeError("已取消")
+            with sp.Popen([OWLY, *args], stdout=sp.PIPE, stderr=sp.PIPE, text=True) as p:
+                until = time.monotonic() + timeout
+                while True:
+                    if job.is_set() or time.monotonic() > until:
+                        p.kill()
+                        raise RuntimeError("操作超时")
+                    try:
+                        out, err = p.communicate(timeout=0.3)
+                        return p.returncode, out, err
+                    except sp.TimeoutExpired:
+                        pass
+
+        try:
+            rc, out, err = command("doctor")
+            if not re.search(r"(?m)^mode\s+shared\b", out + err):
+                raise RuntimeError("需要支持共享模式的网卡")
+            if "only share channel" in out + err:
+                plan = network_plan(job)
+                if job.is_set():
+                    return
+                if plan and not re.search(
+                    r"(?m)^station\s+" + re.escape(plan[3]) + r"\s", out + err
+                ):
+                    raise RuntimeError("接入网卡不匹配，已保留当前网络")
+                if plan and plan != switch:
+                    pending = plan
+                    msg = "当前 Wi-Fi 需要临时切换信道"
+                    return
+                if plan:
+                    notify("status", f"正在切换至信道 {plan[2]}…")
+                    wifi.activate(plan, job)
+                rc, out, err = command("doctor")
+                if "only share channel" in out + err:
+                    raise RuntimeError("仍未接入兼容信道，请重新检查")
+            if not re.search(r"(?m)^mode\s+shared\b", out + err):
+                raise RuntimeError("当前网卡无法共享，已保留网络连接")
+            if job.is_set():
+                return
+            if not Path("/sys/class/net/awdl0").exists():
+                radio = sp.Popen(
+                    [OWLY, "radio", "up", "--for", "900"], stdout=sp.PIPE, stderr=sp.STDOUT
+                )
+                radio_ready(radio, job)
+            if job.is_set():
+                return
+            if paths is None:
+                msg = listen(job, notify, SAVE_DIR, radio=radio)
+                return
+            notify("status", "搜索中 · 请开启「所有人 10 分钟」")
+            rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", "7")
+            peers = list(browse(out))
+            if not peers:
+                raise RuntimeError("未找到设备，请检查对方的可见性")
+            GLib.idle_add(self.choose, job, peers, choice)
+            for _ in range(450):
+                if choice:
+                    break
+                if job.wait(0.1):
+                    break
+            if not choice or job.is_set():
+                raise RuntimeError("设备选择已超时")
+            notify("status", "正在发送 · 等待对方接收")
+            rc, out, err = command(
+                "send", "--name", DEVICE_NAME, "--to=" + choice[0], "--", *paths, timeout=800
+            )
+            if rc or "delivered" not in out:
+                raise RuntimeError("对方已拒绝" if "declined" in out else "投送未完成")
+            msg = "文件已送达"
+            retry = None
+        except RuntimeError as e:
+            msg = str(e)
+        except sp.SubprocessError:
+            msg = "网络操作未完成，请检查 Wi-Fi"
+        except OSError:
+            msg = "无法启动服务或写入接收目录"
+        except (ValueError, GLib.Error) as e:
+            print(type(e).__name__, file=sys.stderr)
+        finally:
+            if radio and radio.poll() == None:
+                try:
+                    radio.send_signal(signal.SIGINT)
+                    try:
+                        radio.wait(timeout=4)
+                    except sp.TimeoutExpired:
+                        radio.kill()
+                        radio.wait()
+                except OSError:
+                    pass
+            if job.is_set():
+                pending = None
+                msg = "已停止接收" if paths is None else "已取消"
+                retry = None if paths is None else []
+            if wifi.temp:
+                notify("restore")
+                try:
+                    wifi.close()
+                except (sp.SubprocessError, OSError, RuntimeError, ValueError):
+                    msg += " · 请检查 Wi-Fi 恢复状态"
+            GLib.idle_add(self.finish, msg, retry, pending)
+
+
+if __name__ == "__main__":
+    app = Gtk.Application(
+        application_id="io.github.zhuo1qun.dropLand",
+        flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+    )
+
+    def activate(app, cmd):
+        args = cmd.get_arguments()[1:]
+        existing = hasattr(app, "shelf")
+        if not existing:
+            app.hold()
+            app.shelf = Shelf()
+        if "--quit" in args:
+            if app.shelf.job:
+                return 1
+            app.quit()
+        elif "--capture" in args:
+            app.shelf.screenshot()
+        elif existing or "--open" in args:
+            app.shelf.expand()
+        return 0
+
+    app.connect("command-line", activate)
+    app.run(sys.argv)
