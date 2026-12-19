@@ -153,10 +153,13 @@ def file_label(path):
     title = Path(path).name.replace("\n", " ").replace("\r", " ")
     name = Gtk.Label(label=title, xalign=0.5, yalign=0.5)
     name.set_name("filename")
-    name.set_single_line_mode(True)
+    name.set_justify(Gtk.Justification.CENTER)
+    name.set_line_wrap(True)
+    name.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    name.set_lines(2)
     name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
     name.set_max_width_chars(1)
-    name.set_size_request(105, 16)
+    name.set_size_request(105, 30)
     return name
 
 
@@ -852,7 +855,7 @@ class Shelf:
             b.connect(
                 "clicked", lambda _, p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None)
             )
-            content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER, margin_top=18)
+            content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER, margin_top=5)
             b.add(content)
             icon = (
                 Gio.content_type_get_icon(Gio.content_type_guess(p, None)[0])

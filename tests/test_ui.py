@@ -151,6 +151,8 @@ class ShelfTests(unittest.TestCase):
         for title in ("A&B.pdf", "包.tar.gz", ".env", "旅行计划" * 6 + ".docx"):
             label = self.app.file_label(title)
             self.assertEqual(label.get_text(), title)
-            self.assertTrue(label.get_single_line_mode())
+            self.assertTrue(label.get_line_wrap())
+            self.assertEqual(label.get_lines(), 2)
+            self.assertEqual(label.get_size_request()[1], 30)
             self.assertEqual((label.get_xalign(), label.get_yalign()), (0.5, 0.5))
             self.assertEqual(label.get_ellipsize(), self.app.Pango.EllipsizeMode.MIDDLE)
