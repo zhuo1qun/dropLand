@@ -245,7 +245,7 @@ class Shelf:
         w.add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK)
         w.connect("leave-notify-event", lambda *_: self.later())
         w.connect("enter-notify-event", lambda *_: self.cancel_timer())
-        w.get_screen().connect("monitors-changed", lambda *_: self.place())
+        self.watch_display()
         root.show_all()
         self.refresh()
         self.hide()
@@ -309,20 +309,79 @@ class Shelf:
             GLib.source_remove(self.hover)
             self.hover = 0
 
+    def watch_display(self):
+        self.monitor = None
+        self.monitor_signals = []
+        self.layout_tasks = []
+        screen = self.w.get_screen()
+        signals = [
+            screen.connect(event, self.display_changed)
+            for event in ("monitors-changed", "size-changed")
+        ]
+
+        def cleanup(*_):
+            self.cancel_layout_tasks()
+            self.watch_monitor(None)
+            for handle in signals:
+                screen.disconnect(handle)
+
+        self.w.connect("destroy", cleanup)
+
+    def watch_monitor(self, monitor):
+        if self.monitor == monitor:
+            return
+        for handle in self.monitor_signals:
+            self.monitor.disconnect(handle)
+        self.monitor = monitor
+        self.monitor_signals = []
+        if monitor:
+            for prop in ("geometry", "workarea", "scale-factor"):
+                self.monitor_signals.append(
+                    monitor.connect("notify::" + prop, self.display_changed)
+                )
+
+    def cancel_layout_tasks(self):
+        for handle in self.layout_tasks:
+            GLib.source_remove(handle)
+        self.layout_tasks.clear()
+
+    def display_changed(self, *_):
+        # XWayland may report the new output before GNOME updates its work area.
+        self.cancel_layout_tasks()
+
+        def refresh_after(ms):
+            def refresh():
+                self.layout_tasks.remove(handle)
+                self.place()
+                return False
+
+            handle = GLib.timeout_add(ms, refresh) if ms else GLib.idle_add(refresh)
+            self.layout_tasks.append(handle)
+
+        for ms in (0, 150, 750, 1600):
+            refresh_after(ms)
+
+    def primary_monitor(self):
+        display = Gdk.Display.get_default()
+        return display.get_primary_monitor() or (
+            display.get_monitor(0) if display.get_n_monitors() else None
+        )
+
     def place(self):
         if self.menu:
             self.send_all.set_sensitive(bool(self.files) and not self.job)
             self.send_all.set_label("发送托盘" + (f" · {len(self.files)} 项" if self.files else ""))
         self.extra.set_visible(bool(self.extra.get_children()))
         self.clear_btn.set_sensitive(bool(self.files) and not self.dragging)
-        m = (
-            Gdk.Display.get_default().get_primary_monitor()
-            or Gdk.Display.get_default().get_monitor(0)
-        )
+        m = self.primary_monitor()
+        self.watch_monitor(m)
+        if m is None:
+            return
         a = m.get_workarea()
+        bounds = m.get_geometry()
         slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
         width = max(self.body.get_preferred_width()[1], COMPACT + (slots - 2) * SLOT)
-        self.tip.move(a.x + (a.width - HANDLE_HIT_WIDTH) // 2, a.y)
+        self.tip.move(bounds.x + (bounds.width - HANDLE_HIT_WIDTH) // 2, a.y)
         if self.width_tick:
             self.w.remove_tick_callback(self.width_tick)
             self.width_tick = 0
@@ -334,7 +393,7 @@ class Shelf:
             self.size = px, height
             self.w.set_size_request(px, height)
             self.w.resize(px, height)
-            self.w.move(a.x + (a.width - px) // 2, a.y)
+            self.w.move(bounds.x + (bounds.width - px) // 2, a.y)
             self.frame()
 
         if not self.open or not self.animate or start == width or self.dragging:

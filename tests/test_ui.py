@@ -82,3 +82,39 @@ class ShelfTests(unittest.TestCase):
             self.assertIsNotNone(preview)
             self.assertEqual((preview.get_width(), preview.get_height()), (76, 38))
             self.assertEqual(preview.get_pixels()[:3], bytes.fromhex("1199aa"))
+
+    def test_recenter_before_first_hover(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        s = self.s
+        s.hide()
+        monitor = Mock()
+        bounds = SimpleNamespace(x=0, width=1280)
+        work = SimpleNamespace(y=32, width=1280)
+        monitor.get_geometry.return_value = bounds
+        monitor.get_workarea.return_value = work
+
+        def pump(seconds):
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                self.app.GLib.MainContext.default().iteration(False)
+                time.sleep(0.005)
+
+        pump(0.2)  # Finish mapping the original popup before simulating resize.
+        with patch.object(s, "primary_monitor", return_value=monitor):
+            s.place()
+            pump(0.1)
+            self.assertEqual(tuple(s.tip.get_position()), (540, 32))
+            s.display_changed()
+            pump(0.06)
+            bounds.width = 1600
+            pump(0.25)
+            self.assertEqual(tuple(s.tip.get_position()), (700, 32))
+            self.assertFalse(s.open)
+            work.width = 1600
+            work.y = 36
+            s.display_changed()
+            pump(0.1)
+            self.assertEqual(tuple(s.tip.get_position()), (700, 36))
