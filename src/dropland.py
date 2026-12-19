@@ -149,6 +149,17 @@ def clipboard_files(raw):
     return paths
 
 
+def file_label(path):
+    title = Path(path).name.replace("\n", " ").replace("\r", " ")
+    name = Gtk.Label(label=title, xalign=0.5, yalign=0.5)
+    name.set_name("filename")
+    name.set_single_line_mode(True)
+    name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+    name.set_max_width_chars(1)
+    name.set_size_request(105, 36)
+    return name
+
+
 class Shelf:
     def __init__(self):
         self.shot_request = None
@@ -853,16 +864,7 @@ class Shelf:
             if os.path.isfile(p):
                 load_thumbnail(image, p)
             content.add(image)
-            title = Path(p).name.replace("\n", " ").replace("\r", " ")
-            name = Gtk.Label(label=title, justify=Gtk.Justification.CENTER, yalign=0)
-            name.set_name("filename")
-            name.set_line_wrap(True)
-            name.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            name.set_lines(2)
-            name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-            name.set_max_width_chars(1)
-            name.set_size_request(105, 36)
-            content.add(name)
+            content.add(file_label(p))
             b.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [URI], COPY)
             b.connect("drag-data-get", lambda b, c, d, i, t, p=p: d.set_uris([Path(p).as_uri()]))
             b.connect("drag-begin", lambda widget, ctx, p=p: self.begin(widget, p))
@@ -872,7 +874,7 @@ class Shelf:
             remove.set_name("remove")
             remove.set_tooltip_text("从托盘移除")
             remove.set_opacity(0)
-            remove.get_accessible().set_name("从托盘移除 " + title)
+            remove.get_accessible().set_name("从托盘移除 " + Path(p).name)
             cross = Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
             cross.set_pixel_size(11)
             remove.add(cross)
