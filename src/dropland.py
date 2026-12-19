@@ -153,7 +153,7 @@ class Shelf:
         self.animate = Gtk.Settings.get_default().get_property("gtk-enable-animations")
         h = self.h = Gtk.EventBox()
         h.set_name("handle")
-        h.set_size_request(HANDLE_HIT_WIDTH, 14)
+        h.set_size_request(HANDLE_HIT_WIDTH, 30)
         self.tab = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         h.add(self.tab)
         h.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
