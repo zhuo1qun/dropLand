@@ -683,9 +683,7 @@ class Shelf:
             b.connect("drag-begin", lambda widget, ctx, p=p: self.begin(widget, p))
             b.connect("drag-end", self.end)
             row.add(b)
-            remove = Gtk.Button(
-                halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=3, margin_end=3
-            )
+            remove = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START)
             remove.set_name("remove")
             remove.set_tooltip_text("从托盘移除")
             remove.set_opacity(0)
