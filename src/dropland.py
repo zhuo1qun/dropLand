@@ -72,6 +72,7 @@ def shape(width, height, loaded=False, visible=False, accent="#69e4ad"):
 
 
 # One slot is a 115 px tile plus its 8 px gap. Two fit the compact shelf.
+HANDLE_HIT_WIDTH = 200
 ZONE_GAP = 5
 SLOT = 123
 COMPACT = 412
@@ -152,8 +153,8 @@ class Shelf:
         self.animate = Gtk.Settings.get_default().get_property("gtk-enable-animations")
         h = self.h = Gtk.EventBox()
         h.set_name("handle")
-        h.set_size_request(160, 7)
-        self.tab = Gtk.Image()
+        h.set_size_request(HANDLE_HIT_WIDTH, 14)
+        self.tab = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         h.add(self.tab)
         h.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         h.connect("enter-notify-event", self.enter_tip)
@@ -321,7 +322,7 @@ class Shelf:
         a = m.get_workarea()
         slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
         width = max(self.body.get_preferred_width()[1], COMPACT + (slots - 2) * SLOT)
-        self.tip.move(a.x + (a.width - 160) // 2, a.y)
+        self.tip.move(a.x + (a.width - HANDLE_HIT_WIDTH) // 2, a.y)
         if self.width_tick:
             self.w.remove_tick_callback(self.width_tick)
             self.width_tick = 0
