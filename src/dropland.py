@@ -156,7 +156,7 @@ def file_label(path):
     name.set_single_line_mode(True)
     name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
     name.set_max_width_chars(1)
-    name.set_size_request(105, 36)
+    name.set_size_request(105, 16)
     return name
 
 
@@ -852,7 +852,7 @@ class Shelf:
             b.connect(
                 "clicked", lambda _, p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None)
             )
-            content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER)
+            content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER, margin_top=18)
             b.add(content)
             icon = (
                 Gio.content_type_get_icon(Gio.content_type_guess(p, None)[0])
