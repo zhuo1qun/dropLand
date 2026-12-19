@@ -73,11 +73,11 @@ def shape(width, height, loaded=False, visible=False, accent="#69e4ad"):
     return loader.get_pixbuf()
 
 
-# One slot is a 115 px tile plus its 8 px gap. Two fit the compact shelf.
+# One slot is a 90 px tile plus its 8 px gap. Two fit the compact shelf.
 HANDLE_HIT_WIDTH = 200
 ZONE_GAP = 5
-SLOT = 123
-COMPACT = 412
+SLOT = 98
+COMPACT = 362
 MAX_ITEMS = 7
 
 
@@ -276,7 +276,7 @@ class Shelf:
         self.stack = Gtk.Stack()
         self.stack.set_homogeneous(False)
         zones.pack_start(self.stack, True, True, 0)
-        self.tray = tile("zone", inbox, "文件托盘", self.hint, 256)
+        self.tray = tile("zone", inbox, "文件托盘", self.hint, 206)
         self.stack.add_named(self.tray, "empty")
         self.rows = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER, margin_start=12, margin_end=13)
         sc = self.sc = Gtk.ScrolledWindow()
@@ -284,7 +284,7 @@ class Shelf:
         sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         sc.add(self.rows)
         sc.get_hadjustment().connect("changed", self.scroll_new)
-        sc.set_size_request(256, 96)
+        sc.set_size_request(206, 96)
         self.stack.add_named(sc, "files")
         self.zones = [self.stack, share]
         self.extra = Gtk.Box(orientation=1, spacing=6)
@@ -852,7 +852,7 @@ class Shelf:
             b = Gtk.Button()
             b.set_name("file")
             b.set_tooltip_text(p)
-            b.set_size_request(115, 88)
+            b.set_size_request(90, 88)
             b.connect(
                 "clicked", lambda _, p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None)
             )

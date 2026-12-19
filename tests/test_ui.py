@@ -26,7 +26,7 @@ class ShelfTests(unittest.TestCase):
         for n in [0, 1, 2, 3, 7, 10, 0]:
             s.files = [f"/example/{i}.jpg" for i in range(n)]
             s.refresh()
-            self.assertEqual(s.size[0], 412 + 123 * max(0, min(7, n) - 2))
+            self.assertEqual(s.size[0], 362 + 98 * max(0, min(7, n) - 2))
             self.assertEqual(s.clear_btn.get_sensitive(), bool(n))
 
     def test_pending_switch(self):
