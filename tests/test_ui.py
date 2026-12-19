@@ -57,3 +57,28 @@ class ShelfTests(unittest.TestCase):
             self.assertTrue(sw.get_state())
             sw.set_active(False)
             self.assertFalse(sw.get_active())
+
+    def test_thumbnail(self):
+        import tempfile
+        import time
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "图片.png"
+            pb = self.app.GdkPixbuf
+            pix = pb.Pixbuf.new(pb.Colorspace.RGB, False, 8, 400, 200)
+            pix.fill(0x1199AAFF)
+            pix.savev(str(path), "png", [], [])
+            self.s.files = [str(path)]
+            self.s.refresh()
+            self.s.refresh()  # cancel the first tile
+            tile = self.s.rows.get_children()[0].get_child()
+            image = tile.get_child().get_children()[0]
+            deadline = time.monotonic() + 2
+            while image.get_pixbuf() is None and time.monotonic() < deadline:
+                self.app.GLib.MainContext.default().iteration(False)
+                time.sleep(0.005)
+            preview = image.get_pixbuf()
+            self.assertIsNotNone(preview)
+            self.assertEqual((preview.get_width(), preview.get_height()), (76, 38))
+            self.assertEqual(preview.get_pixels()[:3], bytes.fromhex("1199aa"))

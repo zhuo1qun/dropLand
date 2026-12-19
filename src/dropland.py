@@ -78,6 +78,41 @@ COMPACT = 412
 MAX_ITEMS = 7
 
 
+def load_thumbnail(image, path):
+    """Decode off the GTK thread and cancel when the tile is replaced."""
+    mime = Gio.content_type_guess(path, None)[0]
+    if not mime.startswith("image/"):
+        return
+    image.set_size_request(44, 44)
+    cancel = Gio.Cancellable()
+    image.connect("destroy", lambda *_: cancel.cancel())
+
+    def decoded(stream, result):
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_stream_finish(result)
+            if not cancel.is_cancelled():
+                pix = pix.apply_embedded_orientation()
+                if pix.get_height() > 44:
+                    width = max(1, round(44 * pix.get_width() / pix.get_height()))
+                    pix = pix.scale_simple(width, 44, GdkPixbuf.InterpType.BILINEAR)
+                image.set_from_pixbuf(pix)
+        except GLib.Error:
+            pass  # Keep the generic icon for unsupported or damaged images.
+        finally:
+            stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
+
+    def opened(file, result):
+        try:
+            stream = file.read_finish(result)
+        except GLib.Error:
+            return
+        GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+            stream, 76, 44, True, cancel, lambda _, res: decoded(stream, res)
+        )
+
+    Gio.File.new_for_path(path).read_async(GLib.PRIORITY_DEFAULT, cancel, opened)
+
+
 class Shelf:
     def __init__(self):
         self.shot_request = None
@@ -630,6 +665,8 @@ class Shelf:
             )
             image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DND)
             image.set_pixel_size(44)
+            if os.path.isfile(p):
+                load_thumbnail(image, p)
             content.add(image)
             title = Path(p).name.replace("\n", " ").replace("\r", " ")
             name = Gtk.Label(label=title, justify=Gtk.Justification.CENTER, yalign=0)
