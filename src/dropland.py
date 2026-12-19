@@ -159,7 +159,8 @@ def file_label(path):
     name.set_lines(2)
     name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
     name.set_max_width_chars(1)
-    name.set_size_request(105, 30)
+    name.set_halign(Gtk.Align.CENTER)
+    name.set_size_request(80, 30)
     return name
 
 

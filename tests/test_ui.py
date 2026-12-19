@@ -153,6 +153,7 @@ class ShelfTests(unittest.TestCase):
             self.assertEqual(label.get_text(), title)
             self.assertTrue(label.get_line_wrap())
             self.assertEqual(label.get_lines(), 2)
-            self.assertEqual(label.get_size_request()[1], 30)
+            self.assertEqual(tuple(label.get_size_request()), (80, 30))
+            self.assertEqual(label.get_halign(), self.app.Gtk.Align.CENTER)
             self.assertEqual((label.get_xalign(), label.get_yalign()), (0.5, 0.5))
             self.assertEqual(label.get_ellipsize(), self.app.Pango.EllipsizeMode.MIDDLE)
