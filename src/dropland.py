@@ -6,9 +6,11 @@ import re
 import signal
 import subprocess as sp
 import sys
+import tempfile
 import threading
 import time
 import uuid as uid
+from html.parser import HTMLParser
 from pathlib import Path
 
 import gi
@@ -114,6 +116,39 @@ def load_thumbnail(image, path):
     Gio.File.new_for_path(path).read_async(GLib.PRIORITY_DEFAULT, cancel, opened)
 
 
+class ClipboardHTML(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "head"):
+            self.hidden += 1
+        elif tag == "br" and not self.hidden:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "head"):
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in ("p", "div", "li", "tr", "h1", "h2", "h3") and not self.hidden:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def clipboard_files(raw):
+    paths = []
+    for uri in raw.decode("utf-8").rstrip("\0").splitlines():
+        if re.match(r"^file:(?:/(?!/)|//(?:localhost)?/)", uri, re.IGNORECASE):
+            path = Gio.File.new_for_uri(uri).get_path()
+            if path and os.path.exists(path) and path not in paths:
+                paths.append(path)
+    return paths
+
+
 class Shelf:
     def __init__(self):
         self.shot_request = None
@@ -178,6 +213,10 @@ class Shelf:
         note.set_max_width_chars(28)
         note.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         bar.pack_start(note, True, True, 5)
+        self.paste_btn = button("粘贴", self.paste)
+        self.paste_btn.set_name("small")
+        self.paste_btn.set_tooltip_text("从剪贴板添加文件、图片或文本")
+        bar.add(self.paste_btn)
         self.clear_btn = button("清空", self.clear)
         self.clear_btn.set_name("small")
         bar.add(self.clear_btn)
@@ -689,6 +728,92 @@ class Shelf:
         if not self.job and not self.menu:
             self.status("拖入暂存，拖出复制到目标位置")
             self.place()
+
+    def paste(self):
+        if self.dragging or self.job or not self.paste_btn.get_sensitive():
+            return
+        self.paste_btn.set_sensitive(False)
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clip.request_contents(Gdk.Atom.intern("TARGETS", False), self.paste_targets)
+
+    def paste_targets(self, clip, selection, *_):
+        ok, atoms = selection.get_targets()
+        targets = {a.name(): a for a in atoms} if ok else {}
+        if any(name.startswith("image/") for name in targets):
+            clip.request_image(self.paste_image)
+            return
+        for mime in ("x-special/gnome-copied-files", "text/uri-list"):
+            if mime in targets:
+                clip.request_contents(targets[mime], self.paste_files)
+                return
+        html = next((atom for name, atom in targets.items() if name.startswith("text/html")), None)
+
+        def text_received(cb, text, *_):
+            if not text and html:
+                cb.request_contents(html, self.paste_html)
+            else:
+                self.finish_paste(text=text)
+
+        clip.request_text(text_received)
+
+    def paste_image(self, clip, image, *_):
+        self.finish_paste(image=image)
+
+    def paste_files(self, clip, selection, *_):
+        raw = selection.get_data() or b""
+        try:
+            paths = clipboard_files(raw)
+            urls = [
+                line
+                for line in raw.decode().splitlines()
+                if line.startswith(("https://", "http://"))
+            ]
+        except UnicodeError:
+            return self.finish_paste()
+        self.finish_paste(paths=paths, text="\n".join(urls) if not paths else None)
+
+    def paste_html(self, clip, selection, *_):
+        raw = selection.get_data() or b""
+        parser = ClipboardHTML()
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+        parser.feed(raw.decode(encoding, "replace").rstrip("\0"))
+        parser.close()
+        self.finish_paste(text="".join(parser.parts).strip())
+
+    def finish_paste(self, paths=(), text=None, image=None):
+        self.paste_btn.set_sensitive(True)
+        if self.dragging or self.job:
+            return
+        if text or image is not None:
+            try:
+                if not hasattr(self, "clip_dir"):
+                    self.clip_dir = tempfile.TemporaryDirectory(
+                        prefix="dropland-", dir=GLib.get_user_runtime_dir()
+                    )
+                suffix = ".png" if image is not None else ".txt"
+                with tempfile.NamedTemporaryFile(
+                    dir=self.clip_dir.name,
+                    prefix=time.strftime("剪贴板-%H%M%S-"),
+                    suffix=suffix,
+                    delete=False,
+                ) as f:
+                    if image is not None:
+                        ok, data = image.save_to_bufferv("png", [], [])
+                        if not ok:
+                            raise OSError()
+                        f.write(data)
+                    else:
+                        f.write(text.encode("utf-8"))
+                paths = [f.name]
+            except (OSError, GLib.Error, UnicodeError):
+                self.status("无法保存剪贴板内容")
+                return
+        added = [p for p in paths if p not in self.files]
+        if not added:
+            self.status("文件已在托盘中" if paths else "剪贴板为空或格式不支持")
+            return
+        self.files.extend(added)
+        self.refresh(reveal=True)
 
     def clear(self):
         if self.dragging:

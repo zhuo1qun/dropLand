@@ -22,6 +22,7 @@ Run the installer as your desktop user. Use `./install.py --autostart` to launch
 
 - Hover over the small handle or drag files to the top center of the primary display.
 - Drop files and folders on the right. Reorder them by dragging. The shelf grows to seven visible items and scrolls horizontally beyond that.
+- Click 粘贴 (Paste) next to Clear to add copied local files, images as PNG, or plain and rich text as UTF-8 TXT. The clipboard is read only on click. Generated files are temporary and cleaned up on normal exit. Drag them out to keep a copy.
 - Click × or Clear to forget a file. Originals stay in place. The shelf holds references in memory until the app exits.
 - For screenshots, create a GNOME custom shortcut such as Alt+Shift+4. Run `printf '%s\n' "$HOME/.local/bin/dropland --capture"` to print the exact command to bind. This requires an interactive desktop screenshot portal.
 

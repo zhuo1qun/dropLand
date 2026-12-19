@@ -118,3 +118,31 @@ class ShelfTests(unittest.TestCase):
             s.display_changed()
             pump(0.1)
             self.assertEqual(tuple(s.tip.get_position()), (700, 36))
+
+    def test_paste(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        a, s = self.app, self.s
+        clip = a.Gtk.Clipboard.get(a.Gdk.SELECTION_CLIPBOARD)
+        clip.set_text("中文\n第二行", -1)
+        s.paste_btn.clicked()
+        self.assertEqual(len(s.files), 1)
+        self.addCleanup(s.clip_dir.cleanup)
+        path = Path(s.files[0])
+        self.assertEqual(path.read_text(), "中文\n第二行")
+        pix = a.GdkPixbuf.Pixbuf.new(a.GdkPixbuf.Colorspace.RGB, True, 8, 10, 10)
+        pix.fill(0xFF00FFFF)
+        clip.set_image(pix)
+        s.paste_btn.clicked()
+        self.assertEqual(len(s.files), 2)
+        self.assertTrue(Path(s.files[-1]).read_bytes().startswith(b"\x89PNG"))
+        sel = Mock()
+        sel.get_data.return_value = "<p>第一段</p><b>加粗</b>".encode()
+        s.paste_html(clip, sel)
+        self.assertEqual(Path(s.files[-1]).read_text(), "第一段\n加粗")
+        s.clear()
+        sel.get_data.return_value = ("cut\n" + path.as_uri() + "\n" + path.as_uri()).encode()
+        s.paste_files(clip, sel)
+        self.assertEqual(s.files, [str(path)])
+        self.assertTrue(path.exists())
