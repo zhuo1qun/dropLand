@@ -78,14 +78,18 @@ def network_plan(job=None):
         if nm("-g", "802-11-wireless.bssid", "con", "show", "uuid", original):
             raise RuntimeError("该网络已指定接入点，未切换")
         choices = [
-            r for r in rows if int(r[2]) in CHANNELS and r[4:] == active[4:] and "WPA" in r[4]
+            r
+            for r in rows
+            if int(r[2]) in CHANNELS
+            and r[4:] == active[4:]
+            and ("WPA" in r[4] or r[4] in ("", "--"))
         ]
         if choices:
             best = max(choices, key=lambda r: int(r[3]))
-            return original, best[1], CHANNELS[int(best[2])], device
+            return original, best[1], CHANNELS[int(best[2])], device, active[4] in ("", "--")
     if not active:
         raise RuntimeError("未找到已连接的 Wi-Fi")
-    raise RuntimeError("同名网络暂无 6、44 或 149 信道")
+    raise RuntimeError("当前网络不支持隔空投送")
 
 
 def restore_wifi(original, temp, device):
@@ -108,7 +112,7 @@ class WifiSession:
         self.temp = None
 
     def activate(self, plan, job):
-        original, bssid, channel, device = plan
+        original, bssid, channel, device, _ = plan
         if current(device) != original:
             raise RuntimeError("Wi-Fi 已改变，请重新尝试")
         if job.is_set():

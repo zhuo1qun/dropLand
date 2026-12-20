@@ -998,10 +998,7 @@ class Shelf:
             return True
         # GtkSwitch.active controls the thumb. Keep state (the track) off until ready.
         if on and not self.job:
-            if self.plan == "check":
-                GLib.idle_add(self.open_receiver)
-            else:
-                self.start(None, self.plan)
+            self.start(None)
         elif not on and self.job and not self.job.is_set():
             self.job.set()
             self.status("正在关闭接收…" if self.waiting else "正在取消开启…")
@@ -1030,7 +1027,7 @@ class Shelf:
     def open_receiver(self, message=None):
         self.reset_extra()
         token = self.menu_id
-        self.status(message or "隔空投送 · 接收已关闭")
+        self.status(message or "正在检测 Wi-Fi…")
         self.plan = None
         self.receiver_row()
 
@@ -1051,21 +1048,41 @@ class Shelf:
         threading.Thread(target=inspect, daemon=True).start()
 
     def ready_menu(self, token, plan, bt, error):
-        if self.menu_id != token:
+        if self.menu_id != token or self.job:
             return
         self.plan = plan
         if error or bt is False:
             msg = error or "请开启蓝牙后重试"
-            self.plan = "check"
+            self.reset_extra()
             self.status(msg)
-        elif plan:
-            msg = (
-                f"开启后附近所有人可见，接收一批后关闭。临时切至信道 {plan[2]}，本机可能短暂断网。"
-            )
-        else:
-            msg = "开启后附近所有人可见，接收一批后关闭"
-        self.receive_btn.set_tooltip_text(msg)
+            self.controls(("重新检测", self.open_receiver), ("取消", self.dismiss))
+            self.render()
+            return
+        if plan:
+            kind = "开放网络" if plan[-1] else "当前网络"
+            self.caption(f"{kind} · 需切至信道 {plan[2]}，切换前会询问")
+        if self.note.get_text() == "正在检测 Wi-Fi…":
+            self.status("隔空投送 · 接收已关闭" if plan else "信道兼容 · 接收已关闭")
+        self.receive_btn.set_tooltip_text("开启后附近所有人可见，接收一批后关闭")
         self.receive_btn.set_sensitive(True)
+        self.render()
+
+    def confirm_switch(self, paths, plan):
+        if plan[-1]:
+            self.caption("开放网络未加密，同名接入点可能被冒用")
+        self.caption("仅本机短暂断网，结束后尝试恢复")
+
+        def proceed():
+            self.reset_extra()
+            if paths is None:
+                self.receiver_row()
+                self.receive_btn.set_sensitive(True)
+            self.start(paths, plan)
+            if paths is None and self.job:
+                self.receive_btn.set_active(True)
+
+        action = "开启接收" if paths is None else "继续"
+        self.controls((f"切至 {plan[2]} 并{action}", proceed), ("取消", self.dismiss))
 
     def start(self, paths, switch=None):
         if not self.available():
@@ -1081,7 +1098,7 @@ class Shelf:
             self.reset_extra()
         self.folder_error = False
         job = self.job = threading.Event()
-        self.status("正在准备接收…" if paths is None else f"准备投送 {len(paths)} 个文件")
+        self.status("正在检测 Wi-Fi…")
         if paths is None:
             self.receive_btn.set_tooltip_text("点击取消开启")
             self.send_all.set_sensitive(False)
@@ -1214,11 +1231,11 @@ class Shelf:
         self.reset_extra()
         self.status(msg)
         self.tab.set_from_pixbuf(shape(160, 7, bool(self.files)))
-        if plan and paths is not None:
-            self.caption("仅切换本机 · 可能短暂断网，结束后自动恢复")
-            self.controls(
-                (f"切至 {plan[2]} 并继续", lambda: self.start(paths, plan)), ("取消", self.dismiss)
-            )
+        if plan:
+            self.confirm_switch(paths, plan)
+        elif msg == "当前网络不支持隔空投送":
+            retry = self.open_receiver if paths is None else lambda: self.start(paths)
+            self.controls(("重新检测", retry), ("取消", self.dismiss))
         elif paths is None:
             failed = getattr(self, "folder_error", False)
             if failed:
@@ -1260,29 +1277,26 @@ class Shelf:
                         pass
 
         try:
+            plan = network_plan(job)
+            if job.is_set():
+                return
+            if plan and plan != switch:
+                pending = plan
+                msg = "切换信道后可投送" if paths is not None else "切换信道后可接收"
+                return
             rc, out, err = command("doctor")
             if not re.search(r"(?m)^mode\s+shared\b", out + err):
-                raise RuntimeError("需要支持共享模式的网卡")
-            if "only share channel" in out + err:
-                plan = network_plan(job)
-                if job.is_set():
-                    return
-                if plan and not re.search(
-                    r"(?m)^station\s+" + re.escape(plan[3]) + r"\s", out + err
-                ):
-                    raise RuntimeError("接入网卡不匹配，已保留当前网络")
-                if plan and plan != switch:
-                    pending = plan
-                    msg = "当前 Wi-Fi 需要临时切换信道"
-                    return
-                if plan:
-                    notify("status", f"正在切换至信道 {plan[2]}…")
-                    wifi.activate(plan, job)
-                rc, out, err = command("doctor")
-                if "only share channel" in out + err:
-                    raise RuntimeError("仍未接入兼容信道，请重新检查")
-            if not re.search(r"(?m)^mode\s+shared\b", out + err):
                 raise RuntimeError("当前网卡无法共享，已保留网络连接")
+            if plan:
+                if not re.search(r"(?m)^station\s+" + re.escape(plan[3]) + r"\s", out + err):
+                    raise RuntimeError("接入网卡不匹配，已保留当前网络")
+                notify("status", f"正在切换至信道 {plan[2]}…")
+                wifi.activate(plan, job)
+                rc, out, err = command("doctor")
+            if "only share channel" in out + err or not re.search(
+                r"(?m)^mode\s+shared\b", out + err
+            ):
+                raise RuntimeError("仍未接入兼容信道，请重新检测")
             if job.is_set():
                 return
             if not Path("/sys/class/net/awdl0").exists():

@@ -157,3 +157,38 @@ class ShelfTests(unittest.TestCase):
             self.assertEqual(label.get_halign(), self.app.Gtk.Align.CENTER)
             self.assertEqual((label.get_xalign(), label.get_yalign()), (0.5, 0.5))
             self.assertEqual(label.get_ellipsize(), self.app.Pango.EllipsizeMode.MIDDLE)
+
+    def test_network_prompt(self):
+        s = self.s
+        plan = ("profile", "02:00:00:00:00:01", 44, "wlan0", True)
+        s.finish("切换信道后可接收", None, plan)
+        self.assertIn("未加密", s.extra.get_children()[0].get_text())
+        self.assertIsNone(s.job)
+        with (
+            patch.object(s, "available", return_value=True),
+            patch.object(threading.Thread, "start"),
+        ):
+            s.extra.get_children()[-1].get_children()[0].clicked()
+            self.assertTrue(s.receive_btn.get_active())
+            self.assertFalse(s.receive_btn.get_state())
+            s.receive_btn.set_active(False)
+            self.assertTrue(s.job.is_set())
+
+    def test_changed_plan_requires_confirmation(self):
+        a, s = self.app, self.s
+        plan = ("profile", "02:00:00:00:00:01", 44, "wlan0", True)
+        with (
+            patch.object(a, "network_plan", return_value=plan),
+            patch.object(a.WifiSession, "activate") as activate,
+            patch.object(a.GLib, "idle_add") as idle,
+        ):
+            for paths in (None, ["example"]):
+                s.run(threading.Event(), paths, (*plan[:-1], False))
+                self.assertEqual(idle.call_args.args[-1], plan)
+                activate.assert_not_called()
+
+    def test_recheck(self):
+        s = self.s
+        s.receiver_row()
+        s.ready_menu(s.menu_id, None, None, "当前网络不支持隔空投送")
+        self.assertEqual(s.extra.get_children()[0].get_children()[0].get_label(), "重新检测")

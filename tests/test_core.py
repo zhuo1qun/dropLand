@@ -73,7 +73,7 @@ class Network(unittest.TestCase):
             )
 
         with patch.object(wifi, "nm", fake):
-            self.assertEqual(wifi.network_plan()[1:], ("02:00:00:00:00:04", 149, "wlan0"))
+            self.assertEqual(wifi.network_plan()[1:], ("02:00:00:00:00:04", 149, "wlan0", False))
 
     def test_restore_respects_manual_network_switch(self):
         temp = "dropland-air-" + "a" * 32
@@ -89,5 +89,36 @@ class Network(unittest.TestCase):
         job.set()
         with patch.object(wifi, "current", return_value="original"), patch.object(wifi, "nm") as nm:
             with self.assertRaises(RuntimeError):
-                wifi.WifiSession().activate(("original", "unused", 149, "wlan0"), job)
+                wifi.WifiSession().activate(("original", "unused", 149, "wlan0", False), job)
             nm.assert_not_called()
+
+
+class WifiCompatibility(unittest.TestCase):
+    def test_scan(self):
+        uuid = "12345678-1234-1234-1234-123456789abc"
+        active = "*:02:00:00:00:00:01:5300 MHz:90::Guest"
+        other = ":02:00:00:00:00:02:5220 MHz:80::Guest"
+        for row, scans in [
+            (active.replace("5300", "2437"), ["no"]),
+            (active + "\n" + other, ["no"]),
+            (active, ["no", "yes"]),
+        ]:
+            requests = []
+
+            def fake(*args, requests=requests, row=row, **kwargs):
+                if "802-11-wireless.bssid" in args:
+                    return ""
+                requests.append(args[-1])
+                return row if args[-1] == "no" else row + "\n" + other
+
+            with (
+                patch.object(wifi, "station", return_value="wlan0"),
+                patch.object(wifi, "current", return_value=uuid),
+                patch.object(wifi, "nm", fake),
+            ):
+                plan = wifi.network_plan()
+                if "2437" in row:
+                    self.assertIsNone(plan)
+                else:
+                    self.assertEqual(plan[2:], (44, "wlan0", True))
+                self.assertEqual(requests, scans)

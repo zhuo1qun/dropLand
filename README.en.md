@@ -36,7 +36,7 @@ Install [Owly 0.5.0](https://github.com/t4t5/owly/releases/tag/v0.5.0) separatel
 
 **Receive** by switching on the ten-minute session. Click again during setup to cancel. When the switch takes on your accent color, look for your Linux login name in the Apple share sheet. Anyone nearby can discover the receiver during that session. Requests require explicit approval and time out automatically. The receiver stops after one batch and opens the containing folder under your Downloads directory, in `隔空投送`.
 
-**Network behavior.** This build targets Owly shared mode with Bluetooth, NetworkManager, a systemd user session and one connected Wi-Fi interface. Shared mode needs channel 6, 44 or 149. Switching to a compatible access point with matching SSID and security may briefly interrupt connectivity. The app uses a temporary profile and attempts to restore the original connection afterwards, with a fallback cleanup timer. It does not change the router. See [Owly troubleshooting](https://github.com/t4t5/owly#known-issues) for discovery issues.
+**Network behavior.** This build targets Owly shared mode with Bluetooth, NetworkManager, a systemd user session and one connected Wi-Fi interface. Shared mode needs channel 6, 44 or 149. Scanning checks cached results first. Both sending and receiving require confirmation before switching. On open networks a matching name cannot establish trust. Switching to a compatible access point with matching SSID and security may briefly interrupt connectivity. The app uses a temporary profile and attempts to restore the original connection afterwards, with a fallback cleanup timer. It does not change the router. See [Owly troubleshooting](https://github.com/t4t5/owly#known-issues) for discovery issues.
 
 ## Remove
 
