@@ -46,7 +46,7 @@ def current(device):
     return nm("-g", "GENERAL.CON-UUID", "device", "show", device)
 
 
-def network_plan(job=None):
+def channel_options(job=None, *, retry=False):
     device = station()
     original = current(device)
     if not re.fullmatch("[a-fA-F0-9-]{36}", original):
@@ -73,20 +73,22 @@ def network_plan(job=None):
         active = next((r for r in rows if r[0] == "*"), None)
         if not active:
             continue
-        if int(active[2]) in CHANNELS:
-            return None
-        if nm("-g", "802-11-wireless.bssid", "con", "show", "uuid", original):
+        current_channel = CHANNELS.get(int(active[2]))
+        pinned = nm("-g", "802-11-wireless.bssid", "con", "show", "uuid", original, job=job)
+        if pinned and not current_channel:
             raise RuntimeError("该网络已指定接入点，未切换")
-        choices = [
-            r
-            for r in rows
-            if int(r[2]) in CHANNELS
-            and r[4:] == active[4:]
-            and ("WPA" in r[4] or r[4] in ("", "--"))
-        ]
-        if choices:
-            best = max(choices, key=lambda r: int(r[3]))
-            return original, best[1], CHANNELS[int(best[2])], device, active[4] in ("", "--")
+        # An empty BSSID means stay connected, never activate another AP.
+        options = {}
+        is_open = active[4] in ("", "--")
+        if not pinned and (is_open or "WPA" in active[4]):
+            for row in sorted(rows, key=lambda r: (-int(r[3]), r[1])):
+                ch = CHANNELS.get(int(row[2]))
+                if ch and row[4:] == active[4:]:
+                    options.setdefault(ch, (original, row[1], ch, device, is_open))
+        if current_channel:
+            options[current_channel] = (original, "", current_channel, device, is_open)
+        if options and not (retry and refresh == "no" and len(options) == 1 and not pinned):
+            return [options[ch] for ch in (149, 44, 6) if ch in options]
     if not active:
         raise RuntimeError("未找到已连接的 Wi-Fi")
     raise RuntimeError("当前网络不支持隔空投送")

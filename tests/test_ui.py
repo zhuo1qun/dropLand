@@ -161,7 +161,7 @@ class ShelfTests(unittest.TestCase):
     def test_network_prompt(self):
         s = self.s
         plan = ("profile", "02:00:00:00:00:01", 44, "wlan0", True)
-        s.finish("切换信道后可接收", None, plan)
+        s.finish("切换信道后可接收", None, [plan])
         self.assertIn("未加密", s.extra.get_children()[0].get_text())
         self.assertIsNone(s.job)
         with (
@@ -178,13 +178,13 @@ class ShelfTests(unittest.TestCase):
         a, s = self.app, self.s
         plan = ("profile", "02:00:00:00:00:01", 44, "wlan0", True)
         with (
-            patch.object(a, "network_plan", return_value=plan),
+            patch.object(a, "channel_options", return_value=[plan]),
             patch.object(a.WifiSession, "activate") as activate,
             patch.object(a.GLib, "idle_add") as idle,
         ):
             for paths in (None, ["example"]):
                 s.run(threading.Event(), paths, (*plan[:-1], False))
-                self.assertEqual(idle.call_args.args[-1], plan)
+                self.assertEqual(idle.call_args.args[-1], [plan])
                 activate.assert_not_called()
 
     def test_recheck(self):
@@ -204,3 +204,30 @@ class ShelfTests(unittest.TestCase):
             self.assertEqual("149" in s.note.get_text(), channel is not None)
         hints[-1].get_children()[0].clicked()
         self.assertTrue(s.job.is_set())
+
+    def test_retry_channel(self):
+        a, s = self.app, self.s
+        current = ("profile", "", 149, "wlan0", False)
+        other = ("profile", "02:00:00:00:00:01", 44, "wlan0", False)
+        with (
+            patch.object(a, "channel_options", return_value=[current, other]),
+            patch.object(a.WifiSession, "activate") as activate,
+            patch.object(a.GLib, "idle_add") as idle,
+            patch.object(a.Path, "exists", return_value=True),
+            patch.object(a.sp, "Popen") as spawn,
+        ):
+            s.run(threading.Event(), ["example"], None)
+            spawn.assert_not_called()
+            self.assertEqual(idle.call_args.args[-1], [current, other])
+            proc = spawn.return_value.__enter__.return_value
+            proc.communicate.side_effect = [("mode shared", ""), ("", "")]
+            proc.returncode = 0
+            s.run(threading.Event(), ["example"], current)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["--seconds", "14"])
+            self.assertEqual(idle.call_args.args[-1], [other, current])
+            activate.assert_not_called()
+        s.finish("重试", ["example"], [other, current])
+        buttons = s.extra.get_children()[-1].get_children()
+        with patch.object(s, "start") as start:
+            buttons[1].clicked()
+            start.assert_called_once_with(["example"], current)

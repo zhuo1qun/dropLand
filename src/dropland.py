@@ -25,7 +25,7 @@ from airdrop import (
     listen,
     radio_ready,
 )
-from wifi import WifiSession, network_plan
+from wifi import WifiSession, channel_options
 
 # GTK 3 popup placement uses the X11 backend, including XWayland.
 os.environ["GDK_BACKEND"] = "x11"
@@ -1034,7 +1034,7 @@ class Shelf:
         def inspect():
             try:
                 bt = bluetooth_ready()
-                plan = network_plan()
+                plan = channel_options()
                 GLib.idle_add(self.ready_menu, token, plan, bt, None)
             except (RuntimeError, sp.SubprocessError, OSError) as e:
                 GLib.idle_add(
@@ -1058,31 +1058,33 @@ class Shelf:
             self.controls(("重新检测", self.open_receiver), ("取消", self.dismiss))
             self.render()
             return
-        if plan:
-            kind = "开放网络" if plan[-1] else "当前网络"
-            self.caption(f"{kind} · 需切至信道 {plan[2]}，切换前会询问")
         if self.note.get_text() == "正在检测 Wi-Fi…":
-            self.status("隔空投送 · 接收已关闭" if plan else "信道兼容 · 接收已关闭")
+            self.status("隔空投送 · 接收已关闭")
         self.receive_btn.set_tooltip_text("开启后附近所有人可见，接收一批后关闭")
         self.receive_btn.set_sensitive(True)
         self.render()
 
-    def confirm_switch(self, paths, plan):
-        if plan[-1]:
+    def confirm_switch(self, paths, options):
+        if any(p[-1] and p[1] for p in options):
             self.caption("开放网络未加密，同名接入点可能被冒用")
-        self.caption("仅本机短暂断网，结束后尝试恢复")
+        if any(p[1] for p in options):
+            self.caption("切换仅影响本机，可能短暂断网，结束后尝试恢复")
 
-        def proceed():
+        def proceed(selected):
             self.reset_extra()
             if paths is None:
                 self.receiver_row()
                 self.receive_btn.set_sensitive(True)
-            self.start(paths, plan)
+            self.start(paths, selected)
             if paths is None and self.job:
                 self.receive_btn.set_active(True)
 
-        action = "开启接收" if paths is None else "继续"
-        self.controls((f"切至 {plan[2]} 并{action}", proceed), ("取消", self.dismiss))
+        actions = []
+        for option in options:
+            label = ("切至 " if option[1] else "当前 ") + str(option[2])
+            actions.append((label, lambda p=option: proceed(p)))
+        buttons = self.controls(*actions, ("取消", self.dismiss))
+        buttons[0].set_name("primary")
 
     def start(self, paths, switch=None):
         if not self.available():
@@ -1260,6 +1262,7 @@ class Shelf:
 
     def run(self, job, paths, switch):
         wifi = WifiSession()
+        attempted = None
         pending = None
 
         def notify(event, *args):
@@ -1286,17 +1289,22 @@ class Shelf:
                         pass
 
         try:
-            plan = network_plan(job)
+            options = channel_options(job)
             if job.is_set():
                 return
-            if plan and plan != switch:
-                pending = plan
-                msg = "切换信道后可投送" if paths is not None else "切换信道后可接收"
+            if switch in options:
+                plan = switch
+            elif switch is None and len(options) == 1 and not options[0][1]:
+                plan = options[0]
+            else:
+                pending = options
+                msg = "选择投送信道" if paths is not None else "选择接收信道"
                 return
+            attempted = plan[2]
             rc, out, err = command("doctor")
             if not re.search(r"(?m)^mode\s+shared\b", out + err):
                 raise RuntimeError("当前网卡无法共享，已保留网络连接")
-            if plan:
+            if plan[1]:
                 if not re.search(r"(?m)^station\s+" + re.escape(plan[3]) + r"\s", out + err):
                     raise RuntimeError("接入网卡不匹配，已保留当前网络")
                 notify("status", f"正在切换至信道 {plan[2]}…")
@@ -1318,8 +1326,8 @@ class Shelf:
             if paths is None:
                 msg = listen(job, notify, SAVE_DIR, radio=radio)
                 return
-            notify("searching", plan[2] if plan else None)
-            rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", "7")
+            notify("searching", attempted)
+            rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", "14", timeout=22)
             peers = list(browse(out))
             if not peers:
                 raise RuntimeError("未找到设备，请检查对方的可见性")
@@ -1368,6 +1376,21 @@ class Shelf:
                     wifi.close()
                 except (sp.SubprocessError, OSError, RuntimeError, ValueError):
                     msg += " · 请检查 Wi-Fi 恢复状态"
+            if retry and attempted and not job.is_set() and "恢复状态" not in msg:
+                try:
+                    available = channel_options(job, retry=True)
+                    channels = [p[2] for p in available]
+                    if attempted in channels:
+                        i = channels.index(attempted) + 1
+                        available = available[i:] + available[:i]
+                    pending = available
+                    if msg == "未找到设备，请检查对方的可见性":
+                        msg = f"信道 {attempted} 未找到设备 · 选择信道重试"
+                except (RuntimeError, sp.SubprocessError, OSError):
+                    pass
+            if job.is_set():
+                pending = None
+                retry = None if paths is None else []
             GLib.idle_add(self.finish, msg, retry, pending)
 
 

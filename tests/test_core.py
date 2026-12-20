@@ -73,7 +73,9 @@ class Network(unittest.TestCase):
             )
 
         with patch.object(wifi, "nm", fake):
-            self.assertEqual(wifi.network_plan()[1:], ("02:00:00:00:00:04", 149, "wlan0", False))
+            self.assertEqual(
+                wifi.channel_options()[0][1:], ("02:00:00:00:00:04", 149, "wlan0", False)
+            )
 
     def test_restore_respects_manual_network_switch(self):
         temp = "dropland-air-" + "a" * 32
@@ -116,9 +118,25 @@ class WifiCompatibility(unittest.TestCase):
                 patch.object(wifi, "current", return_value=uuid),
                 patch.object(wifi, "nm", fake),
             ):
-                plan = wifi.network_plan()
+                plan = wifi.channel_options()[0]
                 if "2437" in row:
-                    self.assertIsNone(plan)
+                    self.assertEqual(plan[1:3], ("", 6))
                 else:
                     self.assertEqual(plan[2:], (44, "wlan0", True))
                 self.assertEqual(requests, scans)
+
+    def test_all_channels_including_current(self):
+        scan = (
+            "*:02:00:00:00:00:01:2437 MHz:90:WPA2:Home\n"
+            ":02:00:00:00:00:02:5220 MHz:60:WPA2:Home\n"
+            ":02:00:00:00:00:03:5220 MHz:81:WPA2:Home\n"
+            ":02:00:00:00:00:04:5745 MHz:55:WPA2:Home\n"
+            ":02:00:00:00:00:05:5745 MHz:99::Home\n"
+        )
+        with (
+            patch.object(wifi, "station", return_value="wlan0"),
+            patch.object(wifi, "current", return_value="a" * 36),
+            patch.object(wifi, "nm", side_effect=[scan, ""]),
+        ):
+            options = wifi.channel_options()
+        self.assertEqual([(p[2], p[1][-2:]) for p in options], [(149, "04"), (44, "03"), (6, "")])
