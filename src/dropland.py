@@ -1155,6 +1155,15 @@ class Shelf:
     def update(self, job, event, *args):
         if job != self.job or (job.is_set() and event != "restore"):
             return
+        if event == "searching":
+            self.reset_extra()
+            channel = args[0]
+            self.status(f"搜索中 · 本机信道 {channel}" if channel else "正在搜索附近设备…")
+            self.caption("无需连接同一 Wi-Fi · 双方开启 Wi-Fi 和蓝牙")
+            self.caption("请对方将隔空投送设为「所有人 10 分钟」")
+            self.controls(("取消", job.set))
+            self.render()
+            return
         if event == "received":
             self.status("文件已接收")
             try:
@@ -1309,7 +1318,7 @@ class Shelf:
             if paths is None:
                 msg = listen(job, notify, SAVE_DIR, radio=radio)
                 return
-            notify("status", "搜索中 · 请开启「所有人 10 分钟」")
+            notify("searching", plan[2] if plan else None)
             rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", "7")
             peers = list(browse(out))
             if not peers:

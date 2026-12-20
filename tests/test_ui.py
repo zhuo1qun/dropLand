@@ -192,3 +192,15 @@ class ShelfTests(unittest.TestCase):
         s.receiver_row()
         s.ready_menu(s.menu_id, None, None, "当前网络不支持隔空投送")
         self.assertEqual(s.extra.get_children()[0].get_children()[0].get_label(), "重新检测")
+
+    def test_search_guidance(self):
+        s = self.s
+        s.job = threading.Event()
+        for channel in (None, 149):
+            s.update(s.job, "searching", channel)
+            hints = s.extra.get_children()
+            self.assertIn("无需连接同一 Wi-Fi", hints[0].get_text())
+            self.assertIn("所有人 10 分钟", hints[1].get_text())
+            self.assertEqual("149" in s.note.get_text(), channel is not None)
+        hints[-1].get_children()[0].clicked()
+        self.assertTrue(s.job.is_set())
