@@ -296,7 +296,11 @@ class Shelf:
             '<path d="M9 8H8Q6.8 8 6.4 9.4L3 19V24Q3 27 6 27H26Q29 27 29 24V19L25.6 9.4Q25.2 8 24 8H23 M3 19H10Q11 19 11.5 20.4Q12 22.4 14 22.4H18Q20 22.4 20.5 20.4Q21 19 22 19H29"/>'
         )
         share = tile("share", waves, "隔空投送", self.share, 96)
-        zones.add(share)
+        self.tools_open = False
+        self.left_slide = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.left_slide.add(share)
+        self.left_slide.set_reveal_child(True)
+        zones.pack_start(self.left_slide, False, False, 0)
         self.stack = Gtk.Stack()
         self.stack.set_homogeneous(False)
         zones.pack_start(self.stack, True, True, 0)
@@ -311,6 +315,38 @@ class Shelf:
         sc.set_size_request(206, 96)
         self.stack.add_named(sc, "files")
         self.zones = [self.stack, share]
+        self.tools = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
+        self.right_slide = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.right_slide.add(self.tools)
+        zones.pack_start(self.right_slide, False, False, 0)
+        for icon, label, command in [('list-add-symbolic','新建便签','--new-note'),('view-grid-symbolic','打开画布','--board'),('transform-move-symbolic','整理桌面','--organize'),('view-reveal-symbolic','显示或隐藏便签','--toggle-widgets'),('view-more-symbolic','更多',None)]:
+            action = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+            action.set_name('note-action')
+            action.set_tooltip_text(label)
+            action.get_accessible().set_name(label)
+            if command:
+                action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
+            else:
+                menu = Gtk.Menu()
+                quit_item = Gtk.MenuItem(label='退出 Mapp Desktop')
+                quit_item.connect('activate',lambda *_: self.note_command('--quit'))
+                menu.append(quit_item)
+                menu.show_all()
+                action.connect('clicked',lambda btn: menu.popup_at_widget(btn,Gdk.Gravity.SOUTH_EAST,Gdk.Gravity.NORTH_EAST,None))
+            self.tools.add(action)
+        self.tools.show_all()
+        self.right_slide.set_reveal_child(False)
+        for slide in (self.left_slide,self.right_slide):
+            slide.set_transition_duration(260)
+            slide.connect('notify::child-revealed',lambda *_:self.place())
+        grip = Gtk.EventBox(visible_window=False)
+        grip.set_size_request(16, 88)
+        grip.add(Gtk.Label(label='▏',halign=Gtk.Align.END))
+        zones.pack_end(grip,False,False,0)
+        self.grip_drag=Gtk.GestureDrag.new(grip)
+        self.grip_drag.connect('drag-end',self.slide_notes)
+        grip.add_events(Gdk.EventMask.SMOOTH_SCROLL_MASK|Gdk.EventMask.SCROLL_MASK)
+        grip.connect('scroll-event',self.scroll_notes)
         self.extra = Gtk.Box(orientation=1, spacing=6)
         self.extra.set_name("extra")
         body.add(self.extra)
@@ -445,6 +481,41 @@ class Shelf:
             display.get_monitor(0) if display.get_n_monitors() else None
         )
 
+    def scroll_notes(self, grip, event):
+        _,dx,dy=event.get_scroll_deltas()
+        if abs(dx)>abs(dy) and dx:
+            self.slide_notes(None,-30 if dx>0 else 30,0)
+        return True
+
+    def slide_notes(self, gesture, dx, dy):
+        if self.dragging or abs(dy)>max(8,abs(dx)): return
+        opened=not self.tools_open if abs(dx)<6 else dx<0
+        if opened==self.tools_open: return
+        self.tools_open=opened
+        self.tray.set_size_request(98 if opened else 206,96)
+        self.sc.set_size_request(98 if opened else 206,96)
+        self.stack.set_size_request(-1,96)
+        self.left_slide.set_reveal_child(not opened)
+        self.right_slide.set_reveal_child(opened)
+        self.place()
+
+    def note_command(self, command):
+        import shutil
+        executable=shutil.which('mapp-desktop') or str(Path.home()/'.local/bin/mapp-desktop')
+        args=[executable,command]
+        selected=getattr(self.rows,'_picked_file',None)
+        if command=='--new-note' and selected and selected.reference_path in self.files:
+            args.append(str(Path(selected.reference_path).absolute()))
+        def failed():
+            dialog=Gtk.MessageDialog(transient_for=self.w,buttons=Gtk.ButtonsType.CLOSE,text='无法执行便签操作，请检查 Mapp Desktop 安装和运行版本。')
+            dialog.connect('response',lambda d,*_:d.destroy())
+            dialog.show_all()
+        def done(proc,result):
+            try: proc.wait_check_finish(result)
+            except GLib.Error: failed()
+        try: Gio.Subprocess.new(args,Gio.SubprocessFlags.NONE).wait_check_async(None,done)
+        except GLib.Error: failed()
+
     def place(self):
         if self.menu:
             self.send_all.set_sensitive(bool(self.files) and not self.job)
@@ -458,7 +529,10 @@ class Shelf:
         a = m.get_workarea()
         bounds = m.get_geometry()
         slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
-        width = max(self.body.get_preferred_width()[1], COMPACT + (slots - 2) * SLOT)
+        if self.tools_open:
+            width = COMPACT - 96 + 24 + self.tools.get_preferred_width()[1] + (min(3,max(1,len(self.files)))-2)*SLOT
+        else:
+            width = max(self.body.get_preferred_width()[1], COMPACT + 22 + (slots - 2) * SLOT)
         self.tip.move(bounds.x + (bounds.width - HANDLE_HIT_WIDTH) // 2, a.y)
         if self.width_tick:
             self.w.remove_tick_callback(self.width_tick)
@@ -570,6 +644,7 @@ class Shelf:
 
     def target(self, x, y):
         for i, b in enumerate(self.zones):
+            if i and self.tools_open: continue
             u, v = self.w.translate_coordinates(b, x, y) or (-1, -1)
             if 0 <= u < b.get_allocated_width() and 0 <= v < b.get_allocated_height():
                 return i
@@ -577,6 +652,7 @@ class Shelf:
 
     def hot(self, n):
         for i, b in enumerate(self.zones):
+            if i and self.tools_open: continue
             s = (self.stack.get_visible_child() if b == self.stack else b).get_style_context()
             (s.add_class if n == i else s.remove_class)("hot")
 
@@ -878,6 +954,7 @@ class Shelf:
             b.set_name("file")
             b.set_tooltip_text(p)
             b.set_size_request(90, 88)
+            b.reference_path = p
             bind_file(b, self.rows, lambda p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None))
             content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER, margin_top=5)
             b.add(content)
