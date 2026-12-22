@@ -335,6 +335,8 @@ class Shelf:
                 action.connect('clicked',lambda btn: menu.popup_at_widget(btn,Gdk.Gravity.SOUTH_EAST,Gdk.Gravity.NORTH_EAST,None))
             self.tools.add(action)
         self.tools.show_all()
+        self.right_slide.drag_dest_set(Gtk.DestDefaults.ALL, [URI], COPY)
+        self.right_slide.connect('drag-data-received', self.drop_note)
         self.right_slide.set_reveal_child(False)
         for slide in (self.left_slide,self.right_slide):
             slide.set_transition_duration(260)
@@ -499,10 +501,16 @@ class Shelf:
         self.right_slide.set_reveal_child(opened)
         self.place()
 
-    def note_command(self, command):
+    def drop_note(self, widget, context, x, y, data, info, timestamp):
+        paths = [Gio.File.new_for_uri(uri).get_path() for uri in data.get_uris() or []]
+        local = list(dict.fromkeys(path for path in paths if path))
+        if local and self.tools_open:
+            self.note_command('--import-note', local)
+
+    def note_command(self, command, paths=()):
         import shutil
         executable=shutil.which('mapp-desktop') or str(Path.home()/'.local/bin/mapp-desktop')
-        args=[executable,command]
+        args=[executable,command,*paths]
         selected=getattr(self.rows,'_picked_file',None)
         if command=='--new-note' and selected and selected.reference_path in self.files:
             args.append(str(Path(selected.reference_path).absolute()))
