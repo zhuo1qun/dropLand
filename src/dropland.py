@@ -188,6 +188,15 @@ def file_label(path):
     return name
 
 
+def file_drag_icon(widget, context, image, icon):
+    # Reuse the decoded thumbnail or the current icon theme without disk I/O.
+    if image.get_storage_type() == Gtk.ImageType.PIXBUF:
+        pix = image.get_pixbuf()
+        Gtk.drag_set_icon_pixbuf(context, pix, pix.get_width() // 2, pix.get_height() // 2)
+    else:
+        Gtk.drag_set_icon_gicon(context, icon, 16, 16)
+
+
 class Shelf:
     def __init__(self):
         self.shot_request = None
@@ -987,7 +996,8 @@ class Shelf:
             content.add(file_label(p))
             b.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [URI], COPY)
             b.connect("drag-data-get", lambda b, c, d, i, t, p=p: d.set_uris([Path(p).as_uri()]))
-            b.connect("drag-begin", lambda widget, ctx, p=p: self.begin(widget, p))
+            b.connect('drag-begin', lambda widget, ctx, p=p: self.begin(widget, p))
+            b.connect_after('drag-begin', file_drag_icon, image, icon)
             b.connect("drag-end", self.end)
             row.add(b)
             remove = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START)
