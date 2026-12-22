@@ -50,3 +50,5 @@ image {-gtk-icon-shadow:0 1px 2px rgba(0,0,0,.55);}
 
 #note-action {color:white; background:transparent; padding:6px; min-width:20px; min-height:24px; border-radius:10px;}
 #note-action:hover {background:rgba(255,255,255,.14);}
+
+#page-handle { background:rgba(255,255,255,.45); border-radius:2px; }

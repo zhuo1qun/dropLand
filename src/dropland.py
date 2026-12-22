@@ -282,7 +282,7 @@ class Shelf:
 
         close.add(glyph('<path stroke-width="3" d="M7 20L16 11L25 20"/>', 16))
         bar.add(close)
-        zones = Gtk.Box(spacing=ZONE_GAP)
+        zones = Gtk.Box(spacing=0)
         body.add(zones)
 
         def tile(name, icon, title, fn, width):
@@ -307,6 +307,7 @@ class Shelf:
         share = tile("share", waves, "隔空投送", self.share, 96)
         self.tools_open = False
         self.left_slide = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
+        share.set_margin_end(8)
         self.left_slide.add(share)
         self.left_slide.set_reveal_child(True)
         zones.pack_start(self.left_slide, False, False, 0)
@@ -330,6 +331,9 @@ class Shelf:
         panel.set_name('app-zone')
         panel.set_size_request(-1, 96)
         panel.pack_start(self.tools, True, True, 0)
+        panel.set_margin_start(8)
+        self.tools.set_margin_start(6)
+        self.tools.set_margin_end(6)
         self.right_slide.add(panel)
         zones.pack_start(self.right_slide, False, False, 0)
         arrange_icon = '<path d="M4 5h10v9H4zM18 5h10v15H18zM4 18h10v9H4zM18 25h10"/>'
@@ -367,18 +371,30 @@ class Shelf:
         self.right_slide.connect('drag-data-received', self.drop_note)
         self.right_slide.set_reveal_child(False)
         for slide in (self.left_slide,self.right_slide):
-            slide.set_transition_duration(260)
-            slide.connect('notify::child-revealed',lambda *_:self.place())
-        grip = Gtk.EventBox(visible_window=False)
-        grip.set_size_request(16, 88)
-        grip.add(Gtk.Label(label='▏',halign=Gtk.Align.END))
-        self.grip = grip
+            slide.set_transition_duration(260 if self.animate else 0)
+
         self.zone_row = zones
-        zones.pack_start(grip,False,False,0)
-        self.grip_drag=Gtk.GestureDrag.new(grip)
-        self.grip_drag.connect('drag-end',self.slide_notes)
-        grip.add_events(Gdk.EventMask.SMOOTH_SCROLL_MASK|Gdk.EventMask.SCROLL_MASK)
-        grip.connect('scroll-event',self.scroll_notes)
+        self.handles = []
+        for left in (True, False):
+            grip = Gtk.EventBox(visible_window=True)
+            grip.set_size_request(16, 96)
+            bar = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            bar.set_size_request(3, 30)
+            bar.set_name('page-handle')
+            grip.add(bar)
+            reveal = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
+            reveal.add(grip)
+            reveal.set_transition_duration(260 if self.animate else 0)
+            reveal.set_reveal_child(not left)
+            zones.pack_start(reveal,False,False,0)
+            if left:
+                zones.reorder_child(reveal,0)
+            gesture = Gtk.GestureDrag.new(grip)
+            gesture.connect('drag-end',self.slide_notes)
+            grip.add_events(Gdk.EventMask.SMOOTH_SCROLL_MASK|Gdk.EventMask.SCROLL_MASK)
+            grip.connect('scroll-event', self.scroll_notes)
+            self.handles.append((reveal,gesture))
+        self.grip = grip
         self.extra = Gtk.Box(orientation=1, spacing=6)
         self.extra.set_name("extra")
         body.add(self.extra)
@@ -541,12 +557,13 @@ class Shelf:
         return True
 
     def slide_notes(self, gesture, dx, dy):
-        if self.dragging or abs(dy)>max(8,abs(dx)): return
+        if self.dragging or abs(dy)>max(8,abs(dx)) or 6 <= abs(dx) < 16: return
         opened=not self.tools_open if abs(dx)<6 else dx<0
         if opened==self.tools_open: return
         self.tools_open=opened
-        self.zone_row.reorder_child(self.grip, 0 if opened else -1)
-        self.grip.get_child().set_halign(Gtk.Align.START if opened else Gtk.Align.END)
+        for left,(handle,gesture_ref) in zip((True,False),self.handles):
+            handle.set_reveal_child(left==opened)
+        self.grip=self.handles[0 if opened else 1][0].get_child()
         self.tray.set_size_request(98 if opened else 206,96)
         self.sc.set_size_request(98 if opened else 206,96)
         self.stack.set_size_request(-1,96)
@@ -590,10 +607,12 @@ class Shelf:
         a = m.get_workarea()
         bounds = m.get_geometry()
         slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
-        if self.tools_open:
-            width = COMPACT - 96 + 24 + self.tools.get_preferred_width()[1] + (min(3,max(1,len(self.files)))-2)*SLOT
-        else:
-            width = max(self.body.get_preferred_width()[1], COMPACT + 22 + (slots - 2) * SLOT)
+        # Measure the surrounding chrome separately from the animated children.
+        chrome = COMPACT - 96 - 206 - ZONE_GAP
+        tray_width = (min(3, max(1,len(self.files))) * SLOT + 17 if self.tools_open
+                      else max(206,slots*SLOT+17))
+        side = self.tools.get_preferred_width()[1] if self.tools_open else 96
+        width = min(a.width, chrome + tray_width + side + 8 + 16)
         self.tip.move(bounds.x + (bounds.width - HANDLE_HIT_WIDTH) // 2, a.y)
         if self.width_tick:
             self.w.remove_tick_callback(self.width_tick)
@@ -613,11 +632,11 @@ class Shelf:
             resize(width)
         else:
             begin = GLib.get_monotonic_time()
-            duration = min(290000, 160000 + abs(width - start) * 220)
+            duration = 260000
 
             def step(*_):
                 t = min(1, (GLib.get_monotonic_time() - begin) / duration)
-                resize(round(start + (width - start) * t * t * (3 - 2 * t)))
+                resize(round(start + (width - start) * (1 - (1 - t)**3)))
                 if t < 1:
                     return True
                 self.width_tick = 0
@@ -632,7 +651,7 @@ class Shelf:
         height = max(7, height - round((height - 7) * (1 - p) ** 3))
         self.surface.set_from_pixbuf(shape(width - 2 * side, height))
         t = max(0, min(1, (p - 0.36) / 0.64))
-        self.body.set_opacity(t * t * (3 - 2 * t))
+        self.body.set_opacity((1 - (1 - t)**3))
 
     def transition(self):
         if self.tick:
@@ -665,6 +684,9 @@ class Shelf:
 
     def expand(self):
         self.cancel_timer()
+        if self.open:
+            self.later(4500)
+            return
         if not self.open:
             self.open = True
             self.place()
