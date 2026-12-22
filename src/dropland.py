@@ -1130,7 +1130,38 @@ class Shelf:
         if reveal:
             self.scroll_new(self.sc.get_hadjustment())
 
+    def desktop_target(self, path):
+        if Path(path).suffix.lower() != '.txt' or not Path(path).is_file(): return
+        target=Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        target.set_title('DropLand TXT')
+        target.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+        target.set_decorated(False)
+        target.set_accept_focus(False)
+        target.set_skip_taskbar_hint(True)
+        target.set_keep_below(True)
+        target.set_opacity(0.001)
+        screen=target.get_screen()
+        target.move(0,0)
+        target.set_default_size(screen.get_width(),screen.get_height())
+        target.drag_dest_set(Gtk.DestDefaults.ALL,[URI],COPY)
+        def receive(_,ctx,x,y,data,info,t):
+            if data.get_uris()==[Path(path).as_uri()]:
+                left,top=target.get_position()
+                self.note_command('--desktop-txt',[str(left+x),str(top+y),path])
+        target.connect('drag-data-received',receive)
+        target.show_all()
+        target.get_window().lower()
+        self.txt_target=target
+
+    def close_target(self):
+        target=getattr(self,'txt_target',None)
+        if target:
+            target.destroy()
+            self.txt_target=None
+
     def begin(self, widget, path):
+        self.close_target()
+        self.desktop_target(path)
         if self.width_tick:
             self.w.remove_tick_callback(self.width_tick)
             self.width_tick = 0
@@ -1144,6 +1175,7 @@ class Shelf:
             self.note.set_text("拖动排序，拖到左侧投送，拖出复制")
 
     def end(self, widget, *_):
+        self.close_target()
         self.leave()
         self.dragging = False
         widget.get_style_context().remove_class("origin")
