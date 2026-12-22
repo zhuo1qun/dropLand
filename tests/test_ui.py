@@ -12,6 +12,9 @@ class ShelfTests(unittest.TestCase):
         import dropland
 
         self.app = dropland
+        prefs = patch.object(dropland.preferences, "read", side_effect=dropland.preferences.DEFAULTS.copy)
+        prefs.start()
+        self.addCleanup(prefs.stop)
         self.s = dropland.Shelf()
         self.s.animate = False
         self.s.expand()
@@ -26,7 +29,7 @@ class ShelfTests(unittest.TestCase):
         for n in [0, 1, 2, 3, 7, 10, 0]:
             s.files = [f"/example/{i}.jpg" for i in range(n)]
             s.refresh()
-            self.assertEqual(s.size[0], 362 + 98 * max(0, min(7, n) - 2))
+            self.assertEqual(s.size[0], 388 + 98 * max(0, min(7, n) - 2))
             self.assertEqual(s.clear_btn.get_sensitive(), bool(n))
 
     def test_pending_switch(self):
@@ -231,3 +234,13 @@ class ShelfTests(unittest.TestCase):
         with patch.object(s, "start") as start:
             buttons[1].clicked()
             start.assert_called_once_with(["example"], current)
+
+    def test_live_preferences(self):
+        s = self.s
+        s.files = [f"/example/{i}.jpg" for i in range(8)]
+        s.refresh()
+        with patch.object(self.app.preferences, "read", return_value=dict(s.prefs, slots=4, hover=0)):
+            s.reload_settings()
+        self.assertEqual(s.size[0], 388 + 2 * 98)
+        s.enter_tip()
+        self.assertFalse(s.hover)

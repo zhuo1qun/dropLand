@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import gi
+import preferences
 
 from airdrop import (
     DEVICE_NAME,
@@ -80,7 +81,6 @@ HANDLE_HIT_WIDTH = 200
 ZONE_GAP = 5
 SLOT = 98
 COMPACT = 362
-MAX_ITEMS = 7
 
 
 def load_thumbnail(image, path):
@@ -201,6 +201,7 @@ def file_drag_icon(widget, context, image, icon):
 
 class Shelf:
     def __init__(self):
+        self.prefs = preferences.read()
         self.shot_request = None
         self.files = []
         self.job = None
@@ -272,6 +273,12 @@ class Shelf:
         self.clear_btn = button("清空", self.clear)
         self.clear_btn.set_name("small")
         bar.add(self.clear_btn)
+        settings = Gtk.Button.new_from_icon_name("emblem-system-symbolic", Gtk.IconSize.MENU)
+        settings.set_name("small")
+        settings.set_tooltip_text("设置")
+        settings.get_accessible().set_name("设置")
+        settings.connect("clicked", lambda *_: self.show_settings())
+        bar.add(settings)
         close = Gtk.Button()
         close.connect("clicked", lambda *_: self.hide())
         close.set_name("small")
@@ -416,6 +423,18 @@ class Shelf:
         self.refresh()
         self.hide()
 
+    def show_settings(self):
+        self.hide()
+        sp.Popen([sys.executable, str(Path(__file__).resolve().with_name("settings.py"))],
+                 env={k:v for k,v in os.environ.items() if k != "GDK_BACKEND"})
+
+    def reload_settings(self):
+        prefs = preferences.read()
+        if prefs != self.prefs:
+            self.prefs = prefs
+            self.leave_tip()
+            self.place()
+
     def bind_accent(self):
         self.palette = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(self.w.get_screen(), self.palette, 805)
@@ -461,14 +480,14 @@ class Shelf:
 
     def enter_tip(self, *_):
         self.leave_tip()
-        if GLib.get_monotonic_time() > self.block_until:
+        if self.prefs["hover"] and GLib.get_monotonic_time() > self.block_until:
 
             def show():
                 self.hover = 0
                 self.expand()
                 return False
 
-            self.hover = GLib.timeout_add(240, show)
+            self.hover = GLib.timeout_add(self.prefs["hover"], show)
 
     def leave_tip(self, *_):
         if self.hover:
@@ -610,7 +629,7 @@ class Shelf:
             return
         a = m.get_workarea()
         bounds = m.get_geometry()
-        slots = max(2, min(MAX_ITEMS, len(self.files), 2 + (a.width - COMPACT) // SLOT))
+        slots = max(2, min(self.prefs["slots"], len(self.files), 2 + (a.width - COMPACT) // SLOT))
         # Measure the surrounding chrome separately from the animated children.
         chrome = COMPACT - 96 - 206 - ZONE_GAP
         tray_width = (min(3, max(1,len(self.files))) * SLOT + 17 if self.tools_open
@@ -718,7 +737,7 @@ class Shelf:
             GLib.source_remove(self.timer)
             self.timer = 0
 
-    def later(self, ms=700):
+    def later(self, ms=None):
         self.cancel_timer()
 
         def check():
@@ -734,7 +753,7 @@ class Shelf:
                 self.hide()
             return False
 
-        self.timer = GLib.timeout_add(ms, check)
+        self.timer = GLib.timeout_add(ms or self.prefs["collapse"], check)
 
     def target(self, x, y):
         for i, b in enumerate(self.zones):
@@ -1367,7 +1386,8 @@ class Shelf:
                 folder = args[0]
                 if not folder.is_dir():
                     raise OSError()
-                Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
+                if self.prefs["open_folder"]:
+                    Gio.AppInfo.launch_default_for_uri(folder.as_uri(), None)
                 self.hide()
             except (GLib.Error, OSError):
                 self.folder_error = True
@@ -1522,7 +1542,8 @@ class Shelf:
                 msg = listen(job, notify, SAVE_DIR, radio=radio)
                 return
             notify("searching", attempted)
-            rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", "14", timeout=22)
+            seconds = self.prefs["seconds"]
+            rc, out, err = command("browse", "--name", DEVICE_NAME, "--seconds", str(seconds), timeout=seconds + 8)
             peers = list(browse(out))
             if not peers:
                 raise RuntimeError("未找到设备，请检查对方的可见性")
@@ -1601,10 +1622,16 @@ if __name__ == "__main__":
         if not existing:
             app.hold()
             app.shelf = Shelf()
+            preferences.CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            app.watch = Gio.File.new_for_path(str(preferences.CONFIG)).monitor_file(
+                Gio.FileMonitorFlags.NONE, None)
+            app.watch.connect("changed", lambda *_: app.shelf.reload_settings())
         if "--quit" in args:
             if app.shelf.job:
                 return 1
             app.quit()
+        elif "--settings" in args:
+            app.shelf.show_settings()
         elif "--capture" in args:
             app.shelf.screenshot()
         elif existing or "--open" in args:

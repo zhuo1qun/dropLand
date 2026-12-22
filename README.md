@@ -4,6 +4,8 @@
 
 [English](README.en.md) · [安装](#安装) · [隔空投送](#隔空投送) · [MIT](LICENSE)
 
+点击托盘齿轮或运行 `dropland --settings` 打开设置。悬停和收起延迟、托盘显示数量、设备搜索时长及接收后打开文件夹均可调整，修改自动保存至 `~/.config/dropland/settings.json`。
+
 ![从屏幕顶部展开的 dropLand，托盘中有五个示例文件](docs/shelf.png)
 
 仅在点击「粘贴」时读取剪贴板。生成的临时文件在应用正常退出时清理，如需保留请先拖出复制。
@@ -28,7 +30,7 @@
 主要测试环境为 Ubuntu 26.04、GNOME 50、Wayland + XWayland。窗口定位依赖 GTK 3 的 X11 后端，界面为简体中文。纯 Wayland 环境暂不支持。
 
 ```bash
-sudo apt install git python3 python3-gi gir1.2-gtk-3.0 librsvg2-common xwayland libnotify-bin
+sudo apt install git python3 python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-adw-1 librsvg2-common xwayland libnotify-bin
 git clone https://github.com/zhuo1qun/dropLand.git
 cd dropLand
 ./install.py

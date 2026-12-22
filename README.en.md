@@ -4,6 +4,8 @@
 
 A temporary file shelf at the top of your GNOME desktop. Drag files to the top center, switch windows, then drag them out to copy them. The current interface is in Simplified Chinese.
 
+Click the gear or run `dropland --settings` to customize hover and collapse delays, visible file count, discovery duration and opening the folder after a transfer. Changes are saved automatically in `~/.config/dropland/settings.json`.
+
 ![A shelf with five sample files](docs/shelf.png)
 
 ## Install
@@ -11,7 +13,7 @@ A temporary file shelf at the top of your GNOME desktop. Drag files to the top c
 Tested on Ubuntu 26.04 with GNOME 50 and XWayland. The GTK 3 popup uses X11 positioning. A Wayland session needs XWayland.
 
 ```bash
-sudo apt install git python3 python3-gi gir1.2-gtk-3.0 librsvg2-common xwayland libnotify-bin
+sudo apt install git python3 python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-adw-1 librsvg2-common xwayland libnotify-bin
 git clone https://github.com/zhuo1qun/dropLand.git
 cd dropLand
 ./install.py
