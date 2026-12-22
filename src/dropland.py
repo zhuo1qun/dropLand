@@ -319,20 +319,24 @@ class Shelf:
         self.right_slide = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
         self.right_slide.add(self.tools)
         zones.pack_start(self.right_slide, False, False, 0)
-        for icon, label, command in [('list-add-symbolic','新建便签','--new-note'),('view-grid-symbolic','打开画布','--board'),('transform-move-symbolic','整理桌面','--organize'),('view-reveal-symbolic','显示或隐藏便签','--toggle-widgets'),('view-more-symbolic','更多',None)]:
-            action = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        arrange_icon = '<path d="M4 5h10v9H4zM18 5h10v15H18zM4 18h10v9H4zM18 25h10"/>'
+        exit_icon = '<path d="M15 5H6v22h9M13 16h15m-6-6 6 6-6 6"/>'
+        for icon, label, command in (
+            ('list-add-symbolic', '新建便签', '--new-note'),
+            ('view-grid-symbolic', '打开画布', '--board'),
+            (arrange_icon, '整理桌面 / 完成整理', '--organize'),
+            ('view-reveal-symbolic', '显示或隐藏便签', '--toggle-widgets'),
+            (exit_icon, '退出 Mapp Desktop', '--quit'),
+        ):
+            if icon.startswith('<'):
+                action = Gtk.Button()
+                action.add(glyph(icon, 21))
+            else:
+                action = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
             action.set_name('note-action')
             action.set_tooltip_text(label)
             action.get_accessible().set_name(label)
-            if command:
-                action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
-            else:
-                menu = Gtk.Menu()
-                quit_item = Gtk.MenuItem(label='退出 Mapp Desktop')
-                quit_item.connect('activate',lambda *_: self.note_command('--quit'))
-                menu.append(quit_item)
-                menu.show_all()
-                action.connect('clicked',lambda btn: menu.popup_at_widget(btn,Gdk.Gravity.SOUTH_EAST,Gdk.Gravity.NORTH_EAST,None))
+            action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
             self.tools.add(action)
         self.tools.show_all()
         self.right_slide.drag_dest_set(Gtk.DestDefaults.ALL, [URI], COPY)
@@ -344,7 +348,9 @@ class Shelf:
         grip = Gtk.EventBox(visible_window=False)
         grip.set_size_request(16, 88)
         grip.add(Gtk.Label(label='▏',halign=Gtk.Align.END))
-        zones.pack_end(grip,False,False,0)
+        self.grip = grip
+        self.zone_row = zones
+        zones.pack_start(grip,False,False,0)
         self.grip_drag=Gtk.GestureDrag.new(grip)
         self.grip_drag.connect('drag-end',self.slide_notes)
         grip.add_events(Gdk.EventMask.SMOOTH_SCROLL_MASK|Gdk.EventMask.SCROLL_MASK)
@@ -494,6 +500,8 @@ class Shelf:
         opened=not self.tools_open if abs(dx)<6 else dx<0
         if opened==self.tools_open: return
         self.tools_open=opened
+        self.zone_row.reorder_child(self.grip, 0 if opened else -1)
+        self.grip.get_child().set_halign(Gtk.Align.START if opened else Gtk.Align.END)
         self.tray.set_size_request(98 if opened else 206,96)
         self.sc.set_size_request(98 if opened else 206,96)
         self.stack.set_size_request(-1,96)
