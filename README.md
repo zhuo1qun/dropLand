@@ -4,6 +4,7 @@
 
 [English](README.en.md) · [安装](#安装) · [隔空投送](#隔空投送) · [MIT](LICENSE)
 
+设置中的「外接应用」可以管理右侧工具区，详见[外接应用接口](docs/integrations.md)。要退出 dropLand，请在「通用」页底部点击退出。
 点击托盘齿轮或运行 `dropland --settings` 打开设置。悬停和收起延迟、托盘显示数量、设备搜索时长及接收后打开文件夹均可调整，修改自动保存至 `~/.config/dropland/settings.json`。
 
 ![从屏幕顶部展开的 dropLand，托盘中有五个示例文件](docs/shelf.png)

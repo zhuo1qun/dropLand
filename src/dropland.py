@@ -15,6 +15,7 @@ from pathlib import Path
 
 import gi
 import preferences
+import integrations
 
 from airdrop import (
     DEVICE_NAME,
@@ -347,39 +348,9 @@ class Shelf:
         self.tools.set_margin_end(6)
         self.right_slide.add(panel)
         zones.pack_start(self.right_slide, False, False, 0)
-        arrange_icon = '<path d="M4 5h10v9H4zM18 5h10v15H18zM4 18h10v9H4zM18 25h10"/>'
-        exit_icon = '<path d="M15 5H6v22h9M13 16h15m-6-6 6 6-6 6"/>'
-        for icon, label, command in (
-            ('list-add-symbolic', '新建便签', '--new-note'),
-            ('view-grid-symbolic', '打开画布', '--board'),
-            (arrange_icon, '整理桌面 / 完成整理', '--organize'),
-            ('view-reveal-symbolic', '显示或隐藏便签', '--toggle-widgets'),
-            (exit_icon, '退出 Mapp Desktop', '--quit'),
-        ):
-            if icon.startswith('<'):
-                action = Gtk.Button()
-                action.add(glyph(icon, 21))
-            else:
-                action = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-            action.set_name('note-action')
-            action.set_tooltip_text(label)
-            action.get_accessible().set_name(label)
-            if command == '--quit':
-                self.app_switch = action
-                self.exit_image = action.get_child()
-                self.start_image = glyph('<path d="M17 5h9v22h-9M4 16h16m-6-6 6 6-6 6"/>', 21)
-                action.set_sensitive(False)
-                action.connect('clicked', self.toggle_mapp)
-                self.mapp_watch = Gio.bus_watch_name(
-                    Gio.BusType.SESSION, 'io.mapp.WidgetsSeven', Gio.BusNameWatcherFlags.NONE,
-                    lambda *_: self.show_mapp_state(True), lambda *_: self.show_mapp_state(False))
-                action.connect('destroy', lambda *_: Gio.bus_unwatch_name(self.mapp_watch))
-            else:
-                action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
-            self.tools.add(action)
-        self.tools.show_all()
-        self.right_slide.drag_dest_set(Gtk.DestDefaults.ALL, [URI], COPY)
-        self.right_slide.connect('drag-data-received', self.drop_note)
+        self.tool_glyph = glyph
+        self.right_slide.connect('drag-data-received', self.drop_external)
+        self.build_tools()
         self.right_slide.set_reveal_child(False)
         for slide in (self.left_slide,self.right_slide):
             slide.set_transition_duration(260 if self.animate else 0)
@@ -431,7 +402,10 @@ class Shelf:
     def reload_settings(self):
         prefs = preferences.read()
         if prefs != self.prefs:
+            rebuild = any(prefs[k]!=self.prefs[k] for k in ("external", "hidden", "external_drop"))
             self.prefs = prefs
+            if rebuild:
+                self.build_tools()
             self.leave_tip()
             self.place()
 
@@ -552,26 +526,65 @@ class Shelf:
             display.get_monitor(0) if display.get_n_monitors() else None
         )
 
-    def show_mapp_state(self, running):
-        self.mapp_running = running
-        button = self.app_switch
-        image = self.exit_image if running else self.start_image
-        if button.get_child() is not image:
-            button.remove(button.get_child())
-            button.add(image)
-            image.show()
-        label = '退出 Mapp Desktop' if running else '启动 Mapp Desktop'
-        button.set_tooltip_text(label)
-        button.get_accessible().set_name(label)
-        button.set_sensitive(True)
+    def build_tools(self):
+        for child in self.tools.get_children():
+            child.destroy()
+        self.integration = app = integrations.resolve(self.prefs['external'])
+        self.right_slide.drag_dest_unset()
+        if app and app.available():
+            for action in app.actions:
+                if app.key+':'+action.key in self.prefs['hidden']:
+                    continue
+                self.add_tool(app,action)
+            if app.drop and self.prefs['external_drop']:
+                self.right_slide.drag_dest_set(Gtk.DestDefaults.ALL,[URI],COPY)
+        if not self.tools.get_children():
+            btn=button('设置外接应用',self.show_settings)
+            btn.set_name('note-action')
+            self.tools.add(btn)
+        self.tools.show_all()
 
-    def toggle_mapp(self, button):
-        button.set_sensitive(False)
-        self.note_command('--quit' if self.mapp_running else '--board')
-        def unlock():
-            button.set_sensitive(True)
-            return False
-        GLib.timeout_add(1200, unlock)
+    def add_tool(self,app,action):
+        btn=Gtk.Button()
+        btn.set_name('note-action')
+        self.tools.add(btn)
+        def state(running):
+            btn.running=running
+            label=action.label
+            icon=action.icon
+            if action.stop:
+                label=('退出 ' if running else '启动 ')+app.name
+                icon=('<path d="M15 5H6v22h9M13 16h15m-6-6 6 6-6 6"/>' if running
+                      else '<path d="M17 5h9v22h-9M4 16h16m-6-6 6 6-6 6"/>')
+            if btn.get_child():
+                btn.get_child().destroy()
+            image=(self.tool_glyph(icon,21) if icon.startswith('<') else
+                   Gtk.Image.new_from_icon_name(icon,Gtk.IconSize.BUTTON))
+            btn.add(image)
+            image.show()
+            btn.set_tooltip_text(label)
+            btn.get_accessible().set_name(label)
+            btn.set_sensitive(True)
+        state(False)
+        if action.stop and app.bus:
+            btn.set_sensitive(False)
+            watch=Gio.bus_watch_name(Gio.BusType.SESSION,app.bus,Gio.BusNameWatcherFlags.NONE,
+                lambda *_:state(True),lambda *_:state(False))
+            btn.connect('destroy',lambda *_:Gio.bus_unwatch_name(watch))
+        def clicked(*_):
+            selected=getattr(self.rows,'_picked_file',None)
+            paths=[]
+            if action.selected and (not app.attachment_label or self.prefs['attach_selected']):
+                if selected and selected.reference_path in self.files:
+                    paths=[str(Path(selected.reference_path).absolute())]
+                elif not app.attachment_label:
+                    self.status('请先选中托盘里的文件')
+                    return
+            if action.stop:
+                btn.set_sensitive(False)
+                GLib.timeout_add(1200,lambda:btn.set_sensitive(True) if btn.get_parent() else False)
+            self.run_tool(action,paths,btn.running)
+        btn.connect('clicked',clicked)
 
     def scroll_notes(self, grip, event):
         _,dx,dy=event.get_scroll_deltas()
@@ -594,28 +607,25 @@ class Shelf:
         self.right_slide.set_reveal_child(opened)
         self.place()
 
-    def drop_note(self, widget, context, x, y, data, info, timestamp):
+    def drop_external(self, widget, context, x, y, data, info, timestamp):
         paths = [Gio.File.new_for_uri(uri).get_path() for uri in data.get_uris() or []]
         local = list(dict.fromkeys(path for path in paths if path))
-        if local and self.tools_open:
-            self.note_command('--import-note', local)
+        if local and self.tools_open and self.prefs['external_drop'] and self.integration and self.integration.drop:
+            self.run_tool(None,local)
 
-    def note_command(self, command, paths=()):
-        import shutil
-        executable=shutil.which('mapp-desktop') or str(Path.home()/'.local/bin/mapp-desktop')
-        args=[executable,command,*paths]
-        selected=getattr(self.rows,'_picked_file',None)
-        if command=='--new-note' and selected and selected.reference_path in self.files:
-            args.append(str(Path(selected.reference_path).absolute()))
+    def run_tool(self,action,paths,running=False):
+        app=self.integration
         def failed():
-            dialog=Gtk.MessageDialog(transient_for=self.w,buttons=Gtk.ButtonsType.CLOSE,text='无法执行便签操作，请检查 Mapp Desktop 安装和运行版本。')
-            dialog.connect('response',lambda d,*_:d.destroy())
-            dialog.show_all()
+            self.status(f'无法执行操作，请检查 {app.name} 是否可用')
         def done(proc,result):
-            try: proc.wait_check_finish(result)
-            except GLib.Error: failed()
-        try: Gio.Subprocess.new(args,Gio.SubprocessFlags.NONE).wait_check_async(None,done)
-        except GLib.Error: failed()
+            try:
+                proc.wait_check_finish(result)
+            except GLib.Error:
+                failed()
+        try:
+            app.dispatch(action,paths,running,done)
+        except (GLib.Error,OSError,ValueError):
+            failed()
 
     def place(self):
         if self.menu:
@@ -1626,9 +1636,11 @@ if __name__ == "__main__":
             app.watch = Gio.File.new_for_path(str(preferences.CONFIG)).monitor_file(
                 Gio.FileMonitorFlags.NONE, None)
             app.watch.connect("changed", lambda *_: app.shelf.reload_settings())
-        if "--quit" in args:
-            if app.shelf.job:
+        if "--quit" in args or "--request-quit" in args:
+            if app.shelf.job or app.shelf.dragging or app.shelf.shot_request:
                 return 1
+            if "--request-quit" in args and app.shelf.files:
+                return 2
             app.quit()
         elif "--settings" in args:
             app.shelf.show_settings()
@@ -1639,4 +1651,4 @@ if __name__ == "__main__":
         return 0
 
     app.connect("command-line", activate)
-    app.run(sys.argv)
+    sys.exit(app.run(sys.argv))

@@ -1,7 +1,12 @@
 """Run in a separate process because the shelf uses GTK 3."""
 
+import subprocess
+import sys
+from pathlib import Path
+
 import gi
 
+import integrations
 from preferences import DEFAULTS, OPTIONS, read, save
 
 gi.require_version("Gtk", "4.0")
@@ -11,8 +16,8 @@ from gi.repository import Adw, Gtk
 
 def build(app):
     window = Adw.PreferencesWindow(application=app, title="dropLand 设置", search_enabled=False)
-    window.set_default_size(540, 590)
-    page = Adw.PreferencesPage(title="设置")
+    window.set_default_size(560, 760)
+    page = Adw.PreferencesPage(title="通用", icon_name="preferences-system-symbolic")
     window.add(page)
     values = read()
     rows = {}
@@ -33,6 +38,7 @@ def build(app):
                 row.set_selected(sorted(OPTIONS[key]).index(values[key]))
         updating = False
         reset.set_sensitive(values != DEFAULTS)
+        refresh_external()
 
     def change(new):
         if updating or new == values:
@@ -77,6 +83,118 @@ def build(app):
     reset.add_css_class("flat")
     reset.connect("clicked", lambda *_: change(DEFAULTS))
     footer.add(reset)
+    quit_button = Gtk.Button(label="退出 dropLand", halign=Gtk.Align.CENTER)
+    quit_button.add_css_class("destructive-action")
+    quit_button.add_css_class("flat")
+
+    def quit_shelf(confirmed=False):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("dropland.py")),
+                "--quit" if confirmed else "--request-quit",
+            ],
+            check=False,
+        )
+        if result.returncode == 0:
+            app.quit()
+        elif result.returncode == 2 and not confirmed:
+            dialog = Adw.MessageDialog(
+                transient_for=window,
+                heading="退出 dropLand？",
+                body="托盘会清空，剪贴板生成的临时文件会删除。其他原文件会保留。",
+            )
+            dialog.add_response("cancel", "取消")
+            dialog.add_response("quit", "退出")
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+            dialog.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect(
+                "response", lambda _, answer: quit_shelf(True) if answer == "quit" else None
+            )
+            dialog.present()
+        else:
+            window.add_toast(Adw.Toast(title="暂时无法退出，请先结束投送、截图或拖动"))
+
+    quit_button.connect("clicked", lambda *_: quit_shelf())
+    footer.add(quit_button)
+    external = Adw.PreferencesPage(title="外接应用", icon_name="application-x-executable-symbolic")
+    window.add(external)
+    section = Adw.PreferencesGroup(
+        title="右侧工具区", description="从托盘右侧向左滑动或点击手柄即可打开。"
+    )
+    external.add(section)
+    apps = integrations.catalog()
+    keys = [""] + [a.key for a in apps]
+    names = ["不连接"] + [a.name for a in apps]
+    if values["external"] not in keys:
+        keys.append(values["external"])
+        names.append("应用已不可用")
+    picker = Adw.ComboRow(title="连接应用", enable_search=True, model=Gtk.StringList.new(names))
+    section.add(picker)
+    details = Adw.PreferencesGroup(title="工具按钮")
+    external.add(details)
+    behavior = Adw.PreferencesGroup(title="文件操作")
+    external.add(behavior)
+    widgets = []
+
+    def select_app(row, _):
+        if not updating and row.get_selected() < len(keys):
+            change({**values, "external": keys[row.get_selected()]})
+
+    picker.connect("notify::selected", select_app)
+
+    def refresh_external():
+        nonlocal updating
+        updating = True
+        picker.set_selected(keys.index(values["external"]))
+        for parent, widget in widgets:
+            parent.remove(widget)
+        widgets.clear()
+        adapter = integrations.resolve(values["external"])
+        available = bool(adapter and adapter.available())
+        picker.set_subtitle("未安装或不可用" if values["external"] and not available else "")
+        details.set_visible(available)
+        behavior.set_visible(bool(available and adapter.drop))
+
+        def add(parent, title, active, callback):
+            widget = Adw.SwitchRow(title=title, active=active)
+            widget.connect(
+                "notify::active", lambda r, _: callback(r.get_active()) if not updating else None
+            )
+            parent.add(widget)
+            widgets.append((parent, widget))
+
+        def toggle(key, on):
+            hidden = set(values["hidden"])
+            (hidden.discard if on else hidden.add)(key)
+            change({**values, "hidden": sorted(hidden)})
+
+        if available:
+            for action in adapter.actions:
+                key = adapter.key + ":" + action.key
+                add(
+                    details,
+                    action.label,
+                    key not in values["hidden"],
+                    lambda on, k=key: toggle(k, on),
+                )
+            if adapter.drop:
+                add(
+                    behavior,
+                    adapter.drop_label,
+                    values["external_drop"],
+                    lambda on: change({**values, "external_drop": on}),
+                )
+            if adapter.attachment_label:
+                add(
+                    behavior,
+                    adapter.attachment_label,
+                    values["attach_selected"],
+                    lambda on: change({**values, "attach_selected": on}),
+                )
+        updating = False
+
     sync()
     return window
 

@@ -12,7 +12,9 @@ class ShelfTests(unittest.TestCase):
         import dropland
 
         self.app = dropland
-        prefs = patch.object(dropland.preferences, "read", side_effect=dropland.preferences.DEFAULTS.copy)
+        prefs = patch.object(
+            dropland.preferences, "read", side_effect=dropland.preferences.DEFAULTS.copy
+        )
         prefs.start()
         self.addCleanup(prefs.stop)
         self.s = dropland.Shelf()
@@ -102,7 +104,9 @@ class ShelfTests(unittest.TestCase):
         def pump(seconds):
             until = time.monotonic() + seconds
             while time.monotonic() < until:
-                self.app.GLib.MainContext.default().iteration(False)
+                context = self.app.GLib.MainContext.default()
+                while context.pending() and time.monotonic() < until:
+                    context.iteration(False)
                 time.sleep(0.005)
 
         pump(0.2)  # Finish mapping the original popup before simulating resize.
@@ -239,8 +243,32 @@ class ShelfTests(unittest.TestCase):
         s = self.s
         s.files = [f"/example/{i}.jpg" for i in range(8)]
         s.refresh()
-        with patch.object(self.app.preferences, "read", return_value=dict(s.prefs, slots=4, hover=0)):
+        with patch.object(
+            self.app.preferences, "read", return_value=dict(s.prefs, slots=4, hover=0)
+        ):
             s.reload_settings()
         self.assertEqual(s.size[0], 388 + 2 * 98)
         s.enter_tip()
         self.assertFalse(s.hover)
+
+    def test_external_tools(self):
+        s = self.s
+        api = self.app.integrations
+        with patch.object(api.Integration, "binary", return_value="/fixture/mapp-desktop"):
+            s.build_tools()
+            self.assertEqual(len(s.tools.get_children()), 5)
+            s.prefs["hidden"] = ["mapp:board"]
+            s.build_tools()
+            self.assertEqual(len(s.tools.get_children()), 4)
+            with patch.object(api.Gio.Subprocess, "new") as launch:
+                api.MAPP.dispatch(None, ["/tmp/a b", "/tmp/c"], False, None)
+                self.assertEqual(
+                    launch.call_args.args[0][1:], ["--import-note", "/tmp/a b", "/tmp/c"]
+                )
+                api.MAPP.dispatch(api.MAPP.actions[-1], [], True, None)
+                self.assertEqual(launch.call_args.args[0][-1], "--quit")
+        for key in ("", "desktop:missing-application-432.desktop"):
+            s.prefs["external"] = key
+            s.build_tools()
+            self.assertIsNone(s.integration)
+            self.assertIsNone(s.right_slide.drag_dest_get_target_list())
