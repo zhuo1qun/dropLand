@@ -326,7 +326,11 @@ class Shelf:
         self.zones = [self.stack, share]
         self.tools = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
         self.right_slide = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT)
-        self.right_slide.add(self.tools)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel.set_name('app-zone')
+        panel.set_size_request(-1, 96)
+        panel.pack_start(self.tools, True, True, 0)
+        self.right_slide.add(panel)
         zones.pack_start(self.right_slide, False, False, 0)
         arrange_icon = '<path d="M4 5h10v9H4zM18 5h10v15H18zM4 18h10v9H4zM18 25h10"/>'
         exit_icon = '<path d="M15 5H6v22h9M13 16h15m-6-6 6 6-6 6"/>'
@@ -345,7 +349,18 @@ class Shelf:
             action.set_name('note-action')
             action.set_tooltip_text(label)
             action.get_accessible().set_name(label)
-            action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
+            if command == '--quit':
+                self.app_switch = action
+                self.exit_image = action.get_child()
+                self.start_image = glyph('<path d="M17 5h9v22h-9M4 16h16m-6-6 6 6-6 6"/>', 21)
+                action.set_sensitive(False)
+                action.connect('clicked', self.toggle_mapp)
+                self.mapp_watch = Gio.bus_watch_name(
+                    Gio.BusType.SESSION, 'io.mapp.WidgetsSeven', Gio.BusNameWatcherFlags.NONE,
+                    lambda *_: self.show_mapp_state(True), lambda *_: self.show_mapp_state(False))
+                action.connect('destroy', lambda *_: Gio.bus_unwatch_name(self.mapp_watch))
+            else:
+                action.connect('clicked', lambda _, cmd=command: self.note_command(cmd))
             self.tools.add(action)
         self.tools.show_all()
         self.right_slide.drag_dest_set(Gtk.DestDefaults.ALL, [URI], COPY)
@@ -497,6 +512,27 @@ class Shelf:
         return display.get_primary_monitor() or (
             display.get_monitor(0) if display.get_n_monitors() else None
         )
+
+    def show_mapp_state(self, running):
+        self.mapp_running = running
+        button = self.app_switch
+        image = self.exit_image if running else self.start_image
+        if button.get_child() is not image:
+            button.remove(button.get_child())
+            button.add(image)
+            image.show()
+        label = '退出 Mapp Desktop' if running else '启动 Mapp Desktop'
+        button.set_tooltip_text(label)
+        button.get_accessible().set_name(label)
+        button.set_sensitive(True)
+
+    def toggle_mapp(self, button):
+        button.set_sensitive(False)
+        self.note_command('--quit' if self.mapp_running else '--board')
+        def unlock():
+            button.set_sensitive(True)
+            return False
+        GLib.timeout_add(1200, unlock)
 
     def scroll_notes(self, grip, event):
         _,dx,dy=event.get_scroll_deltas()
