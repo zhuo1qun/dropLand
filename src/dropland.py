@@ -149,6 +149,30 @@ def clipboard_files(raw):
     return paths
 
 
+def bind_file(button, group, launch):
+    button.set_focus_on_click(False)
+    def press(widget, event):
+        if event.button != 1:
+            return False
+        previous = getattr(group, '_picked_file', None)
+        if previous is not None and previous is not widget:
+            previous.get_style_context().remove_class('picked')
+        group._picked_file = widget
+        widget.get_style_context().add_class('picked')
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            launch()
+        return False
+
+    def keyboard(widget, event):
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            launch()
+            return True
+        return False
+
+    button.connect('button-press-event', press)
+    button.connect('key-press-event', keyboard)
+
+
 def file_label(path):
     title = Path(path).name.replace("\n", " ").replace("\r", " ")
     name = Gtk.Label(label=title, xalign=0.5, yalign=0.5)
@@ -843,6 +867,7 @@ class Shelf:
         self.refresh()
 
     def refresh(self, reveal=False):
+        self.rows._picked_file = None
         self.reveal_last = reveal
         for child in self.rows.get_children():
             child.destroy()
@@ -853,9 +878,7 @@ class Shelf:
             b.set_name("file")
             b.set_tooltip_text(p)
             b.set_size_request(90, 88)
-            b.connect(
-                "clicked", lambda _, p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None)
-            )
+            bind_file(b, self.rows, lambda p=p: Gio.AppInfo.launch_default_for_uri(Path(p).as_uri(), None))
             content = Gtk.Box(orientation=1, spacing=2, valign=Gtk.Align.CENTER, margin_top=5)
             b.add(content)
             icon = (
