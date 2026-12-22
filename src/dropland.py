@@ -66,6 +66,8 @@ def shape(width, height, loaded=False, visible=False, accent="#69e4ad"):
         '<stop offset="1" stop-color="#111111" stop-opacity=".588"/>'
         "</linearGradient></defs>"
     )
+    if height == 7 and not loaded and not visible:
+        dot = f'<rect x="{w / 2 - 19}" y="2" width="38" height="3" rx="1.5" fill="#dddde2"/>'
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">{gradient}<path d="{path}" fill="url(#glass)"/>{dot}</svg>'
     loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
     loader.write(svg.encode())
@@ -247,6 +249,8 @@ class Shelf:
         tip.set_title("中转站入口")
         tip.set_visual(w.get_visual())
         tip.set_accept_focus(False)
+        tip.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        tip.set_keep_above(True)
         tip.add(h)
         tip.drag_dest_set(Gtk.DestDefaults.MOTION, [URI], COPY)
         tip.connect("drag-motion", self.trigger)
@@ -670,8 +674,13 @@ class Shelf:
                 return True
             self.tick = 0
             if not self.open:
-                self.tip.show_all()
                 self.w.hide()
+                self.tip.show_all()
+                self.tip.set_opacity(1)
+                handle = self.tip.get_window()
+                handle.set_pass_through(False)
+                handle.raise_()
+                self.tip.queue_draw()
             return False
 
         if step():
@@ -691,7 +700,9 @@ class Shelf:
             self.open = True
             self.place()
             self.w.show()
-            self.tip.hide()
+            self.tip.show_all()
+            self.tip.get_window().set_pass_through(True)
+            self.tip.set_opacity(0)
             self.transition()
             self.later(4500)
 
